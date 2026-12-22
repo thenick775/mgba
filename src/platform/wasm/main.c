@@ -7,14 +7,16 @@
 
 #include <mgba-util/vfs.h>
 #include <mgba/core/core.h>
-#include <mgba/core/lockstep.h>
 #include <mgba/core/serialize.h>
-#include <mgba/core/thread.h>
 #include <mgba/core/version.h>
 #include <mgba/gba/interface.h>
 #include <mgba/internal/gba/input.h>
+#ifndef DISABLE_THREADING
+#include <emscripten/threading.h>
+#include <mgba/core/lockstep.h>
 #include <mgba/internal/gba/sio.h>
 #include <mgba/internal/gba/sio/lockstep.h>
+#endif
 
 #include "draw-fps.h"
 #include "platform/sdl/sdl-audio.h"
@@ -22,13 +24,18 @@
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_keyboard.h>
 #include <emscripten.h>
-#include <emscripten/threading.h>
 
 #define PORT "wasm"
 
 // global renderer
 static struct mEmscriptenRenderer* renderer = NULL;
 
+enum AutoSaveStateMode {
+	AUTO_SAVE_STATE_LOAD,
+	AUTO_SAVE_STATE_SAVE,
+};
+
+#ifndef DISABLE_THREADING
 typedef struct {
 	struct mLockstepThreadUser d;
 	int requestedId;
@@ -48,6 +55,7 @@ typedef struct {
 } mEmscriptenLinkSession;
 
 static mEmscriptenLinkSession* linkSession = NULL;
+#endif
 
 static unsigned gOutputBufW = 0;
 static unsigned gOutputBufH = 0;
@@ -83,6 +91,7 @@ static void destroyGLES2Display(void) {
 	gOutputBufH = 0;
 }
 
+#ifndef DISABLE_THREADING
 static int linkRequestedId(struct mLockstepUser* user) {
 	mEmscriptenLinkUser* linkUser = (mEmscriptenLinkUser*) user;
 	return linkUser->requestedId;
@@ -156,6 +165,32 @@ static void wrapped_log(int level, const char* categoryName, const char* message
 	    },
 	    (int) logCallback, level, categoryName, message);
 }
+#else
+static struct mCore* activeInputCore(void) {
+	return renderer ? renderer->core : NULL;
+}
+#endif
+
+static bool beginCoreAccess(void) {
+	if (!renderer->core) {
+		return false;
+	}
+#ifndef DISABLE_THREADING
+	if (!renderer->thread) {
+		return false;
+	}
+	mCoreThreadInterrupt(renderer->thread);
+#endif
+	return true;
+}
+
+static void endCoreAccess(void) {
+#ifndef DISABLE_THREADING
+	if (renderer->thread) {
+		mCoreThreadContinue(renderer->thread);
+	}
+#endif
+}
 
 // stored core callback function pointers
 typedef struct {
@@ -173,6 +208,7 @@ static CallbackStorage callbackStorage;
 
 // Macro to create wrapper functions, necessary as some core callbacks want to access
 // things like the file system on the CPU thread, which can only be done on the main thread.
+#ifndef DISABLE_THREADING
 #define DEFINE_WRAPPER(field)                            \
 	static void wrapped_##field(void* context) {         \
 		MAIN_THREAD_EM_ASM(                              \
@@ -193,6 +229,7 @@ DEFINE_WRAPPER(keysRead)
 DEFINE_WRAPPER(savedataUpdated)
 DEFINE_WRAPPER(videoFrameEnded)
 DEFINE_WRAPPER(videoFrameStarted)
+#endif
 
 /**
  * Exposed core contract methods
@@ -239,8 +276,12 @@ EMSCRIPTEN_KEEPALIVE void buttonUnpress(int id) {
 }
 
 EMSCRIPTEN_KEEPALIVE void toggleRewind(bool toggle) {
+#ifdef DISABLE_THREADING
+	renderer->rewinding = toggle && renderer->rewindEnable;
+#else
 	if (renderer->thread)
 		mCoreThreadSetRewinding(renderer->thread, toggle);
+#endif
 }
 
 EMSCRIPTEN_KEEPALIVE void setVolume(float vol) {
@@ -249,6 +290,7 @@ EMSCRIPTEN_KEEPALIVE void setVolume(float vol) {
 
 	int volume = (int) (vol * 0x100);
 	renderer->volume = volume;
+#ifndef DISABLE_THREADING
 	if (linkSession && linkSession->running) {
 		for (int i = 0; i < linkSession->playerCount; ++i) {
 			struct mCore* core = linkSession->cores[i];
@@ -260,6 +302,7 @@ EMSCRIPTEN_KEEPALIVE void setVolume(float vol) {
 		}
 		return;
 	}
+#endif
 
 	if (renderer->core) {
 		mCoreConfigSetDefaultIntValue(&renderer->core->config, "volume", volume);
@@ -292,6 +335,7 @@ EMSCRIPTEN_KEEPALIVE void setMainLoopTiming(int mode, int value) {
 
 // full handling of fast forward, interrupts and thread logic included
 void updateFastForward(double multiplier) {
+#ifndef DISABLE_THREADING
 	if (linkSession && linkSession->running) {
 		for (int i = 0; i < linkSession->playerCount; ++i) {
 			struct mCore* core = linkSession->cores[i];
@@ -313,17 +357,24 @@ void updateFastForward(double multiplier) {
 		mCoreThreadContinue(renderer->thread);
 	}
 
-	if (renderer->core && renderer->thread && multiplier != 0) {
-		renderer->thread->impl->sync.fpsTarget = (double) renderer->baseFpsTarget * multiplier;
-		mCoreConfigSetDefaultFloatValue(&renderer->core->config, "fpsTarget",
-		                                (double) renderer->baseFpsTarget * multiplier);
-		renderer->core->reloadConfigOption(renderer->core, "fpsTarget", &renderer->core->config);
+	if (!renderer->core || !renderer->thread || multiplier == 0) {
+		return;
+	}
+	renderer->thread->impl->sync.fpsTarget = renderer->baseFpsTarget * multiplier;
+#else
+	if (!renderer->core || multiplier == 0) {
+		return;
+	}
+	renderer->core->opts.fpsTarget = renderer->baseFpsTarget * multiplier;
+#endif
+	mCoreConfigSetDefaultFloatValue(&renderer->core->config, "fpsTarget",
+	                                (double) renderer->baseFpsTarget * multiplier);
+	renderer->core->reloadConfigOption(renderer->core, "fpsTarget", &renderer->core->config);
 
-		if (renderer->frameSkip == 0) {
-			// fast forward starts at 1, frameskip starts at 0
-			mCoreConfigSetDefaultIntValue(&renderer->core->config, "frameskip", multiplier - 1);
-			renderer->core->reloadConfigOption(renderer->core, "frameskip", &renderer->core->config);
-		}
+	if (renderer->frameSkip == 0) {
+		// fast forward starts at 1, frameskip starts at 0
+		mCoreConfigSetDefaultIntValue(&renderer->core->config, "frameskip", multiplier - 1);
+		renderer->core->reloadConfigOption(renderer->core, "frameskip", &renderer->core->config);
 	}
 }
 
@@ -344,17 +395,28 @@ EMSCRIPTEN_KEEPALIVE int getFastForwardMultiplier() {
 }
 
 EMSCRIPTEN_KEEPALIVE void quitGame() {
+#ifndef DISABLE_THREADING
 	destroyLinkSession();
+#endif
 
-	if (renderer->core && renderer->thread) {
+	if (renderer->core) {
 		emscripten_pause_main_loop();
-		mSDLPauseAudio(&renderer->audio);
-		mSDLDeinitAudio(&renderer->audio);
-
-		mCoreThreadEnd(renderer->thread);
-		mCoreThreadJoin(renderer->thread);
-		free(renderer->thread);
-		renderer->thread = NULL;
+		if (renderer->audio.core) {
+			mSDLPauseAudio(&renderer->audio);
+			mSDLDeinitAudio(&renderer->audio);
+		}
+#ifdef DISABLE_THREADING
+		mCoreRewindContextDeinit(&renderer->rewind);
+		renderer->rewinding = false;
+		renderer->lastTick = 0;
+#else
+		if (renderer->thread) {
+			mCoreThreadEnd(renderer->thread);
+			mCoreThreadJoin(renderer->thread);
+			free(renderer->thread);
+			renderer->thread = NULL;
+		}
+#endif
 
 		renderer->core->unloadROM(renderer->core);
 		mCoreConfigDeinit(&renderer->core->config);
@@ -373,70 +435,72 @@ EMSCRIPTEN_KEEPALIVE void quitMgba() {
 	exit(0);
 }
 
-EMSCRIPTEN_KEEPALIVE bool autoSaveState() {
-	if (renderer->core && renderer->thread) {
-		bool result = false;
-		struct VDir* autosaveDir = VDirOpen("/autosave");
-		char autoSaveName[PATH_MAX + 14];
-		snprintf(autoSaveName, sizeof(autoSaveName), "%s_auto.ss", renderer->core->dirs.baseName);
-
-		struct VFile* vf = autosaveDir->openFile(autosaveDir, autoSaveName, (O_CREAT | O_TRUNC | O_RDWR));
-
-		if (!vf)
-			return false;
-
-		mCoreThreadInterrupt(renderer->thread);
-		result = mCoreSaveStateNamed(renderer->core, vf, SAVESTATE_ALL);
-		mCoreThreadContinue(renderer->thread);
-		bool successfullyClosed = vf->close(vf);
-
-		return result && successfullyClosed;
+static struct VFile* openAutoSaveStateFile(enum AutoSaveStateMode mode) {
+	struct VDir* dir = VDirOpen("/autosave");
+	if (!dir) {
+		return NULL;
 	}
+	char name[PATH_MAX + 14];
+	snprintf(name, sizeof(name), "%s_auto.ss", renderer->core->dirs.baseName);
+	int flags = mode == AUTO_SAVE_STATE_SAVE ? O_CREAT | O_TRUNC | O_RDWR : O_RDONLY;
+	struct VFile* vf = dir->openFile(dir, name, flags);
+	dir->close(dir);
+	return vf;
+}
 
-	return false;
+static bool accessAutoSaveState(enum AutoSaveStateMode mode) {
+	struct VFile* vf = openAutoSaveStateFile(mode);
+	if (!vf || !beginCoreAccess()) {
+		if (vf) {
+			vf->close(vf);
+		}
+		return false;
+	}
+	bool result = mode == AUTO_SAVE_STATE_SAVE ? mCoreSaveStateNamed(renderer->core, vf, SAVESTATE_ALL) :
+	                                             mCoreLoadStateNamed(renderer->core, vf, SAVESTATE_ALL);
+	endCoreAccess();
+	return vf->close(vf) && result;
+}
+
+EMSCRIPTEN_KEEPALIVE bool autoSaveState() {
+	return accessAutoSaveState(AUTO_SAVE_STATE_SAVE);
 }
 
 EMSCRIPTEN_KEEPALIVE bool loadAutoSaveState() {
-	bool result = false;
-	if (renderer->core && renderer->thread) {
-		struct VDir* autosaveDir = VDirOpen("/autosave");
-		char autoSaveName[PATH_MAX + 14];
-		snprintf(autoSaveName, sizeof(autoSaveName), "%s_auto.ss", renderer->core->dirs.baseName);
-
-		struct VFile* vf = autosaveDir->openFile(autosaveDir, autoSaveName, O_RDONLY);
-
-		if (!vf)
-			return false;
-
-		mCoreThreadInterrupt(renderer->thread);
-		result = mCoreLoadStateNamed(renderer->core, vf, SAVESTATE_ALL);
-		mCoreThreadContinue(renderer->thread);
-		return result;
-	}
-	return false;
+	return accessAutoSaveState(AUTO_SAVE_STATE_LOAD);
 }
 
 EMSCRIPTEN_KEEPALIVE void quickReload() {
-	if (renderer->core && renderer->thread) {
-		mCoreThreadInterrupt(renderer->thread);
-
+	struct VFile* vf =
+	    renderer->core && renderer->restoreAutoSaveStateOnLoad ? openAutoSaveStateFile(AUTO_SAVE_STATE_LOAD) : NULL;
+	if (beginCoreAccess()) {
+#ifdef DISABLE_THREADING
+		mCoreRewindContextDeinit(&renderer->rewind);
+		renderer->rewinding = false;
+		renderer->lastTick = 0;
+#endif
 		renderer->core->reset(renderer->core);
-
-		if (renderer->restoreAutoSaveStateOnLoad) {
-			bool successfulLoad = loadAutoSaveState();
-			if (successfulLoad && callbackStorage.autoSaveStateLoaded)
-				callbackStorage.autoSaveStateLoaded(NULL);
+		bool loaded = vf && mCoreLoadStateNamed(renderer->core, vf, SAVESTATE_ALL);
+		if (loaded && callbackStorage.autoSaveStateLoaded) {
+			callbackStorage.autoSaveStateLoaded(NULL);
 		}
-
-		mCoreThreadContinue(renderer->thread);
+		endCoreAccess();
+	}
+	if (vf) {
+		vf->close(vf);
 	}
 }
 
 EMSCRIPTEN_KEEPALIVE void pauseGame() {
 	mSDLPauseAudio(&renderer->audio);
 
+#ifdef DISABLE_THREADING
+	renderer->lastTick = 0;
+	renderer->pendingFrames = 0;
+#else
 	if (renderer->thread)
 		mCoreThreadPause(renderer->thread);
+#endif
 
 	renderer->autoSaveStateTimer.lastTime = 0;
 
@@ -446,8 +510,10 @@ EMSCRIPTEN_KEEPALIVE void pauseGame() {
 EMSCRIPTEN_KEEPALIVE void resumeGame() {
 	mSDLResumeAudio(&renderer->audio);
 
+#ifndef DISABLE_THREADING
 	if (renderer->thread)
 		mCoreThreadUnpause(renderer->thread);
+#endif
 
 	emscripten_resume_main_loop();
 }
@@ -476,6 +542,7 @@ EMSCRIPTEN_KEEPALIVE void setEventEnable(bool toggle) {
 EMSCRIPTEN_KEEPALIVE void bindKey(char* bindingName, int inputCode) {
 	int bindingSDLKeyCode = SDL_GetKeyFromName(bindingName);
 
+#ifndef DISABLE_THREADING
 	if (linkSession && linkSession->running) {
 		for (int i = 0; i < linkSession->playerCount; ++i) {
 			struct mCore* core = linkSession->cores[i];
@@ -484,6 +551,7 @@ EMSCRIPTEN_KEEPALIVE void bindKey(char* bindingName, int inputCode) {
 		}
 		return;
 	}
+#endif
 
 	if (renderer->core)
 		mInputBindKey(&renderer->core->inputMap, SDL_BINDING_KEY, bindingSDLKeyCode, inputCode);
@@ -491,10 +559,9 @@ EMSCRIPTEN_KEEPALIVE void bindKey(char* bindingName, int inputCode) {
 
 EMSCRIPTEN_KEEPALIVE bool saveState(int slot) {
 	bool result = false;
-	if (renderer->core && renderer->thread) {
-		mCoreThreadInterrupt(renderer->thread);
+	if (beginCoreAccess()) {
 		result = mCoreSaveState(renderer->core, slot, SAVESTATE_ALL);
-		mCoreThreadContinue(renderer->thread);
+		endCoreAccess();
 		return result;
 	}
 	return false;
@@ -502,10 +569,9 @@ EMSCRIPTEN_KEEPALIVE bool saveState(int slot) {
 
 EMSCRIPTEN_KEEPALIVE bool loadState(int slot) {
 	bool result = false;
-	if (renderer->core && renderer->thread) {
-		mCoreThreadInterrupt(renderer->thread);
+	if (beginCoreAccess()) {
 		result = mCoreLoadState(renderer->core, slot, SAVESTATE_ALL);
-		mCoreThreadContinue(renderer->thread);
+		endCoreAccess();
 		return result;
 	}
 	return false;
@@ -519,11 +585,10 @@ EMSCRIPTEN_KEEPALIVE bool loadState(int slot) {
 //  - libretro format
 //  - EZFCht format
 EMSCRIPTEN_KEEPALIVE bool autoLoadCheats() {
-	if (renderer->core && renderer->thread) {
+	if (beginCoreAccess()) {
 		bool result = false;
-		mCoreThreadInterrupt(renderer->thread);
 		result = mCoreAutoloadCheats(renderer->core);
-		mCoreThreadContinue(renderer->thread);
+		endCoreAccess();
 		return result;
 	}
 	return false;
@@ -597,8 +662,7 @@ EMSCRIPTEN_KEEPALIVE void loadShader(char* shaderPath) {
 	if (!renderer->glCtx) {
 		return;
 	}
-	if (renderer->thread)
-		mCoreThreadInterrupt(renderer->thread);
+	beginCoreAccess();
 	if (renderer->customShader.passes) {
 		mGLES2ShaderDetach(&renderer->gl2);
 		mGLES2ShaderFree(&renderer->customShader);
@@ -606,8 +670,7 @@ EMSCRIPTEN_KEEPALIVE void loadShader(char* shaderPath) {
 
 	struct VDir* currentShaderDir = VDirOpen(shaderPath);
 	if (!currentShaderDir) {
-		if (renderer->thread)
-			mCoreThreadContinue(renderer->thread);
+		endCoreAccess();
 		return;
 	}
 	if (mGLES2ShaderLoad(&renderer->customShader, currentShaderDir)) {
@@ -615,27 +678,20 @@ EMSCRIPTEN_KEEPALIVE void loadShader(char* shaderPath) {
 		                   renderer->customShader.nPasses);
 	}
 	currentShaderDir->close(currentShaderDir);
-	if (renderer->thread)
-		mCoreThreadContinue(renderer->thread);
+	endCoreAccess();
 }
 
 EMSCRIPTEN_KEEPALIVE void unloadShader() {
 	if (renderer->glCtx && renderer->customShader.passes) {
-		if (renderer->thread)
-			mCoreThreadInterrupt(renderer->thread);
+		beginCoreAccess();
 		mGLES2ShaderDetach(&renderer->gl2);
 		mGLES2ShaderFree(&renderer->customShader);
-		if (renderer->thread)
-			mCoreThreadContinue(renderer->thread);
+		endCoreAccess();
 	}
 }
 
 EMSCRIPTEN_KEEPALIVE bool loadGame(const char* name, const char* savePathOverride) {
-	destroyLinkSession();
-
-	if (renderer->thread && renderer->core) {
-		quitGame();
-	}
+	quitGame();
 	renderer->core = mCoreFind(name);
 	if (!renderer->core) {
 		return false;
@@ -651,6 +707,7 @@ EMSCRIPTEN_KEEPALIVE bool loadGame(const char* name, const char* savePathOverrid
 	mCoreConfigInit(&renderer->core->config, "wasm");
 	struct mCoreOptions defaultConfigOpts = { .useBios = true,
 	                                          .rewindEnable = renderer->rewindEnable,
+	                                          .frameskip = renderer->frameSkip,
 	                                          .rewindBufferCapacity = renderer->rewindBufferCapacity,
 	                                          .rewindBufferInterval = renderer->rewindBufferInterval,
 	                                          .videoSync = renderer->videoSync,
@@ -689,8 +746,15 @@ EMSCRIPTEN_KEEPALIVE bool loadGame(const char* name, const char* savePathOverrid
 
 	unsigned w, h;
 	renderer->core->currentVideoSize(renderer->core, &w, &h);
-	mGLES2Init(renderer, w, h);
+	if (!mGLES2Init(renderer, w, h)) {
+		quitGame();
+		return false;
+	}
 	renderer->core->setVideoBuffer(renderer->core, renderer->outputBuffer, w);
+#ifdef DISABLE_THREADING
+	// The reset normally performed by mCoreThreadStart selects the video renderer.
+	renderer->core->reset(renderer->core);
+#endif
 
 	double dpr = emscripten_get_device_pixel_ratio();
 	unsigned displayW = w * renderer->highResolutionScale * dpr;
@@ -708,6 +772,7 @@ EMSCRIPTEN_KEEPALIVE bool loadGame(const char* name, const char* savePathOverrid
 	return true;
 }
 
+#ifndef DISABLE_THREADING
 static bool setupLinkCore(int index, const char* romPath, const char* savePathOverride) {
 	struct mCore* core = mCoreFind(romPath);
 	if (!core) {
@@ -879,6 +944,26 @@ EMSCRIPTEN_KEEPALIVE int linkLocalGetActivePlayer(void) {
 EMSCRIPTEN_KEEPALIVE int linkLocalIsRunning(void) {
 	return linkSession && linkSession->running;
 }
+#else
+EMSCRIPTEN_KEEPALIVE bool linkLocalStartSession(const char* rom1, const char* save1, const char* rom2,
+                                                const char* save2) {
+	UNUSED(rom1);
+	UNUSED(save1);
+	UNUSED(rom2);
+	UNUSED(save2);
+	return false;
+}
+EMSCRIPTEN_KEEPALIVE void linkLocalStopSession(void) { }
+EMSCRIPTEN_KEEPALIVE void linkLocalSetActivePlayer(int player) {
+	UNUSED(player);
+}
+EMSCRIPTEN_KEEPALIVE int linkLocalGetActivePlayer(void) {
+	return 0;
+}
+EMSCRIPTEN_KEEPALIVE int linkLocalIsRunning(void) {
+	return false;
+}
+#endif
 
 EMSCRIPTEN_KEEPALIVE bool saveStateSlot(int slot, int flags) {
 	if (!renderer->core) {
@@ -902,10 +987,16 @@ addCoreCallbacks(void (*alarmCallbackPtr)(void*), void (*coreCrashedCallbackPtr)
                  void (*autoSaveStateCapturedCallbackPtr)(void*), void (*autoSaveStateLoadedCallbackPtr)(void*)) {
 	struct mCoreCallbacks callbacks = { };
 
-	// clear ad-hoc callbacks
-	callbackStorage.autoSaveStateCaptured = NULL;
-	callbackStorage.autoSaveStateLoaded = NULL;
-
+#ifdef DISABLE_THREADING
+	// These run on the browser thread, on the core's stack. JS must schedule
+	// destructive operations (e.g. changing ROMs) after the callback returns.
+	callbacks.alarm = alarmCallbackPtr;
+	callbacks.coreCrashed = coreCrashedCallbackPtr;
+	callbacks.keysRead = keysReadCallbackPtr;
+	callbacks.savedataUpdated = saveDataUpdatedCallbackPtr;
+	callbacks.videoFrameEnded = videoFrameEndedCallbackPtr;
+	callbacks.videoFrameStarted = videoFrameStartedCallbackPtr;
+#else
 	// store original function pointers
 	if (alarmCallbackPtr)
 		callbackStorage.alarm = alarmCallbackPtr;
@@ -920,12 +1011,6 @@ addCoreCallbacks(void (*alarmCallbackPtr)(void*), void (*coreCrashedCallbackPtr)
 	if (videoFrameStartedCallbackPtr)
 		callbackStorage.videoFrameStarted = videoFrameStartedCallbackPtr;
 
-	// store original ad-hoc function pointers
-	if (autoSaveStateCapturedCallbackPtr)
-		callbackStorage.autoSaveStateCaptured = autoSaveStateCapturedCallbackPtr;
-	if (autoSaveStateLoadedCallbackPtr)
-		callbackStorage.autoSaveStateLoaded = autoSaveStateLoadedCallbackPtr;
-
 	// assign wrapped functions
 	if (alarmCallbackPtr)
 		callbacks.alarm = wrapped_alarm;
@@ -939,7 +1024,11 @@ addCoreCallbacks(void (*alarmCallbackPtr)(void*), void (*coreCrashedCallbackPtr)
 		callbacks.videoFrameEnded = wrapped_videoFrameEnded;
 	if (videoFrameStartedCallbackPtr)
 		callbacks.videoFrameStarted = wrapped_videoFrameStarted;
+#endif
+	callbackStorage.autoSaveStateCaptured = autoSaveStateCapturedCallbackPtr;
+	callbackStorage.autoSaveStateLoaded = autoSaveStateLoadedCallbackPtr;
 
+#ifndef DISABLE_THREADING
 	if (linkSession && linkSession->running) {
 		for (int i = 0; i < linkSession->playerCount; ++i) {
 			struct mCore* core = linkSession->cores[i];
@@ -954,16 +1043,19 @@ addCoreCallbacks(void (*alarmCallbackPtr)(void*), void (*coreCrashedCallbackPtr)
 		}
 		return;
 	}
+#endif
 
 	if (renderer->core) {
 		// clear core callbacks
 		renderer->core->clearCoreCallbacks(renderer->core);
 
+#ifndef DISABLE_THREADING
 		// the thread has its own suite of callbacks where ours should overlay on top,
 		// after clearing the current core callbacks since there is not a mechanism to
 		// filter the callbacks, we need to re-add the thread callbacks
 		if (renderer->thread)
 			mCoreThreadAddCoreCallbacks(renderer->thread);
+#endif
 
 		renderer->core->addCoreCallbacks(renderer->core, &callbacks);
 	}
@@ -975,6 +1067,11 @@ EMSCRIPTEN_KEEPALIVE void setLogCallback(void (*logCallbackPtr)(int, const char*
 }
 
 EMSCRIPTEN_KEEPALIVE void setIntegerCoreSetting(char* settingName, int value) {
+#ifdef DISABLE_THREADING
+	if (strcmp(settingName, "threadedVideo") == 0 || (strcmp(settingName, "baseFpsTarget") == 0 && value <= 0)) {
+		return;
+	}
+#endif
 	// set renderer settings
 	if (strcmp(settingName, "audioSampleRate") == 0 && value >= 0) {
 		renderer->audio.sampleRate = value;
@@ -1010,6 +1107,7 @@ EMSCRIPTEN_KEEPALIVE void setIntegerCoreSetting(char* settingName, int value) {
 		renderer->highResolutionScale = value;
 	}
 
+#ifndef DISABLE_THREADING
 	if (linkSession && linkSession->running) {
 		for (int i = 0; i < linkSession->playerCount; ++i) {
 			struct mCore* core = linkSession->cores[i];
@@ -1034,6 +1132,7 @@ EMSCRIPTEN_KEEPALIVE void setIntegerCoreSetting(char* settingName, int value) {
 		return;
 	}
 
+#endif
 	// core settings when running
 	if (renderer->core) {
 		if (strcmp(settingName, "allowOpposingDirections") == 0 && (value == true || value == false)) {
@@ -1041,8 +1140,12 @@ EMSCRIPTEN_KEEPALIVE void setIntegerCoreSetting(char* settingName, int value) {
 			renderer->core->reloadConfigOption(renderer->core, "allowOpposingDirections", &renderer->core->config);
 		} else if (strcmp(settingName, "rewindBufferCapacity") == 0 && value > 0) {
 			renderer->core->opts.rewindBufferCapacity = value;
+#ifdef DISABLE_THREADING
+			mCoreRewindContextDeinit(&renderer->rewind);
+#else
 			if (renderer->thread)
 				mCoreThreadRewindParamsChanged(renderer->thread);
+#endif
 			mCoreConfigSetDefaultIntValue(&renderer->core->config, "rewindBufferCapacity", value);
 			renderer->core->reloadConfigOption(renderer->core, "rewindBufferCapacity", &renderer->core->config);
 		} else if (strcmp(settingName, "rewindBufferInterval") == 0 && value > 0) {
@@ -1057,12 +1160,24 @@ EMSCRIPTEN_KEEPALIVE void setIntegerCoreSetting(char* settingName, int value) {
 			renderer->core->reloadConfigOption(renderer->core, "threadedVideo", &renderer->core->config);
 		} else if (strcmp(settingName, "rewindEnable") == 0 && (value == true || value == false)) {
 			renderer->core->opts.rewindEnable = value;
+#ifdef DISABLE_THREADING
+			if (!value) {
+				mCoreRewindContextDeinit(&renderer->rewind);
+				renderer->rewinding = false;
+			}
+#else
 			if (renderer->thread)
 				mCoreThreadRewindParamsChanged(renderer->thread);
+#endif
 			mCoreConfigSetDefaultIntValue(&renderer->core->config, "rewindEnable", value);
 			renderer->core->reloadConfigOption(renderer->core, "rewindEnable", &renderer->core->config);
 		} else if (strcmp(settingName, "baseFpsTarget") == 0 && value >= 0.0) {
-			renderer->thread->impl->sync.fpsTarget = (double) value * renderer->fastForwardMultiplier;
+#ifdef DISABLE_THREADING
+			renderer->core->opts.fpsTarget = value * renderer->fastForwardMultiplier;
+#else
+			if (renderer->thread)
+				renderer->thread->impl->sync.fpsTarget = (double) value * renderer->fastForwardMultiplier;
+#endif
 			mCoreConfigSetDefaultFloatValue(&renderer->core->config, "fpsTarget",
 			                                (double) value * renderer->fastForwardMultiplier);
 			renderer->core->reloadConfigOption(renderer->core, "fpsTarget", &renderer->core->config);
@@ -1086,6 +1201,7 @@ EMSCRIPTEN_KEEPALIVE void setIntegerCoreSetting(char* settingName, int value) {
 		}
 
 		// thread settings when running
+#ifndef DISABLE_THREADING
 		if (renderer->thread && (value == true || value == false)) {
 			mCoreThreadInterrupt(renderer->thread);
 			if (strcmp(settingName, "videoSync") == 0) {
@@ -1095,6 +1211,7 @@ EMSCRIPTEN_KEEPALIVE void setIntegerCoreSetting(char* settingName, int value) {
 			}
 			mCoreThreadContinue(renderer->thread);
 		}
+#endif
 	}
 }
 
@@ -1109,8 +1226,7 @@ static void handleKeypressCore(const struct SDL_KeyboardEvent* event) {
 		return;
 	}
 	if (event->keysym.sym == SDLK_r) {
-		if (renderer->thread)
-			mCoreThreadSetRewinding(renderer->thread, event->type == SDL_KEYDOWN);
+		toggleRewind(event->type == SDL_KEYDOWN);
 		return;
 	}
 	int key = -1;
@@ -1169,6 +1285,7 @@ void updateAutoSaveState() {
 void runLoop() {
 	union SDL_Event event;
 
+#ifndef DISABLE_THREADING
 	if (linkSession && linkSession->running) {
 		while (SDL_PollEvent(&event)) {
 			switch (event.type) {
@@ -1205,8 +1322,17 @@ void runLoop() {
 			updateFPS();
 		return;
 	}
+#endif
 
 	if (renderer->core) {
+#ifdef DISABLE_THREADING
+		if (!renderer->audio.core) {
+			if (!mSDLInitAudio(&renderer->audio, NULL)) {
+				quitGame();
+				return;
+			}
+			renderer->audio.core = renderer->core;
+#else
 		if (!renderer->thread) {
 			renderer->thread = malloc(sizeof(struct mCoreThread));
 			memset(renderer->thread, 0, sizeof(struct mCoreThread));
@@ -1218,35 +1344,77 @@ void runLoop() {
 				EM_ASM({ console.error("thread instantiation failed") });
 
 			mSDLInitAudio(&renderer->audio, renderer->thread);
-			mSDLResumeAudio(&renderer->audio);
+#endif
 			updateFastForward(renderer->fastForwardMultiplier);
+			mSDLResumeAudio(&renderer->audio);
 
 			if (renderer->restoreAutoSaveStateOnLoad) {
 				bool successfulLoad = loadAutoSaveState();
-				if (successfulLoad && callbackStorage.autoSaveStateLoaded)
+				if (successfulLoad && callbackStorage.autoSaveStateLoaded) {
 					callbackStorage.autoSaveStateLoaded(NULL);
+				}
 			}
 		}
 
-		if (mCoreThreadIsActive(renderer->thread)) {
+#ifndef DISABLE_THREADING
+		if (mCoreThreadIsActive(renderer->thread))
+#endif
+		{
 			while (SDL_PollEvent(&event)) {
 				switch (event.type) {
 				case SDL_KEYDOWN:
 				case SDL_KEYUP:
-					if (renderer->core && renderer->thread) {
-						handleKeypressCore(&event.key);
-					}
+					handleKeypressCore(&event.key);
 					break;
 				};
 			}
-			if (mCoreSyncWaitFrameStart(&renderer->thread->impl->sync)) {
+#ifdef DISABLE_THREADING
+			struct mCore* core = renderer->core;
+			double now = emscripten_get_now();
+			if (renderer->lastTick) {
+				renderer->pendingFrames += (now - renderer->lastTick) * core->opts.fpsTarget / 1000.0;
+			} else {
+				renderer->pendingFrames = 1;
+			}
+			renderer->lastTick = now;
+			// Drop stale work after a suspended tab, but carry fractional frames between ticks.
+			if (renderer->pendingFrames > 20) {
+				renderer->pendingFrames = 20;
+			}
+			bool haveFrame = false;
+			while (renderer->pendingFrames >= 1) {
+				--renderer->pendingFrames;
+				if (renderer->rewindEnable) {
+					struct mCoreRewindContext* rewind = &renderer->rewind;
+					if (!rewind->currentState) {
+						mCoreRewindContextInit(rewind, renderer->rewindBufferCapacity, false);
+					}
+					if (renderer->rewinding) {
+						if (!mCoreRewindRestore(rewind, core, 1)) {
+							renderer->pendingFrames = 0;
+							break;
+						}
+					} else if (--rewind->rewindFrameCounter <= 0) {
+						mCoreRewindAppend(rewind, core);
+						rewind->rewindFrameCounter = renderer->rewindBufferInterval;
+					}
+				}
+				core->runFrame(core);
+				haveFrame = true;
+			}
+#else
+			bool haveFrame = mCoreSyncWaitFrameStart(&renderer->thread->impl->sync);
+#endif
+			if (haveFrame) {
 				if (renderer->showFpsCounter) {
 					drawFPSOverlayIntoOutputBuffer(2, 2, gOutputBufW, gOutputBufH, (uint8_t*) renderer->outputBuffer,
 					                               renderer->fpsCounter.fps);
 				}
 				renderer->gl2.d.setImage(&renderer->gl2.d, VIDEO_LAYER_IMAGE, renderer->outputBuffer);
 			}
+#ifndef DISABLE_THREADING
 			mCoreSyncWaitFrameEnd(&renderer->thread->impl->sync);
+#endif
 		}
 
 		renderer->gl2.d.drawFrame(&renderer->gl2.d);
@@ -1288,10 +1456,19 @@ void _log(struct mLogger* logger, int category, enum mLogLevel level, const char
 		return;
 	}
 
+#ifdef DISABLE_THREADING
+	logCallback((int) level, categoryName, buffer);
+#else
 	wrapped_log((int) level, categoryName, buffer);
+#endif
 }
 
 EMSCRIPTEN_KEEPALIVE void setupConstants(void) {
+#ifdef DISABLE_THREADING
+	const char* buildVariant = "single-threaded";
+#else
+	const char* buildVariant = "threaded";
+#endif
 	EM_ASM(({
 		       Module.version = {
 			       gitCommit : UTF8ToString($0),
@@ -1300,10 +1477,11 @@ EMSCRIPTEN_KEEPALIVE void setupConstants(void) {
 			       gitRevision : $3,
 			       binaryName : UTF8ToString($4),
 			       projectName : UTF8ToString($5),
-			       projectVersion : UTF8ToString($6)
+			       projectVersion : UTF8ToString($6),
+			       buildVariant : UTF8ToString($7)
 		       };
 	       }),
-	       gitCommit, gitCommitShort, gitBranch, gitRevision, binaryName, projectName, projectVersion);
+	       gitCommit, gitCommitShort, gitBranch, gitRevision, binaryName, projectName, projectVersion, buildVariant);
 }
 
 CONSTRUCTOR(premain) {

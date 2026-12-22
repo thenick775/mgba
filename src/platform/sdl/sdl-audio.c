@@ -132,6 +132,11 @@ static void _mSDLAudioCallback(void* context, Uint8* data, int len) {
 		sampleRate = audioContext->core->audioSampleRate(audioContext->core);
 	}
 	double fauxClock = 1;
+#if defined(__EMSCRIPTEN__) && defined(DISABLE_THREADING)
+	if (audioContext->core->opts.fpsTarget > 0) {
+		fauxClock = mCoreCalculateFramerateRatio(audioContext->core, audioContext->core->opts.fpsTarget);
+	}
+#endif
 	if (audioContext->sync) {
 		if (audioContext->sync->fpsTarget > 0 && audioContext->core) {
 			fauxClock = mCoreCalculateFramerateRatio(audioContext->core, audioContext->sync->fpsTarget);

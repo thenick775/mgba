@@ -680,6 +680,7 @@ declare namespace mGBA {
     readonly version: {
       readonly projectName: string;
       readonly projectVersion: string;
+      readonly buildVariant: "threaded" | "single-threaded";
     };
 
     /**

@@ -1,22 +1,37 @@
 {
   "name": "@thenick775/mgba-wasm",
-  "version": "2.7.1",
+  "version": "2.8.0-beta.1",
   "description": "mGBA emulator compiled to webassembly",
   "main": "./dist/mgba.wrapper.js",
   "types": "./dist/mgba.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/mgba.d.ts",
+      "default": "./dist/mgba.wrapper.js"
+    },
+    "./single": {
+      "types": "./dist/mgba.d.ts",
+      "default": "./dist/single/mgba.wrapper.js"
+    },
+    "./dist/*": "./dist/*",
+    "./package.json": "./package.json"
+  },
   "files": [
     "./dist/mgba.wrapper.js",
     "./dist/mgba.js",
     "./dist/mgba.d.ts",
     "./dist/mgba.wasm",
     "./dist/mgba.wasm.map",
-    "./dist/mgba.data"
+    "./dist/mgba.data",
+    "./dist/single/mgba.wrapper.js",
+    "./dist/single/mgba.js",
+    "./dist/single/mgba.wasm",
+    "./dist/single/mgba.wasm.map"
   ],
   "scripts": {
-    "build": "cd ../../.. && docker run --rm -t -v $PWD:/home/mgba/src local-mgba/wasm:2.0 && echo 'mGBA-wasm built successfully!'",
-    "build:image": "cd ./docker && docker build -t local-mgba/wasm:2.0 . && echo 'Image Built Successfully!'",
-    "prepare": "mkdir -p ./dist && cp -r ../../../build-wasm/wasm/* ./dist/ || { echo 'Copy failed'; exit 1; }",
-    "prepack": "npm run prepare",
+    "build": "make build",
+    "build:image": "make image",
+    "prepare": "make stage",
     "clean": "rm -rf ./dist",
     "typedoc": "typedoc --options typedoc.json"
   },

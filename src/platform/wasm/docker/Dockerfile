@@ -1,4 +1,4 @@
-FROM emscripten/emsdk:6.0.5
+FROM emscripten/emsdk:7.0.5
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends make cmake git && \

@@ -16,28 +16,32 @@
 
 This is my fork of endrift's mGBA. My goal here was to make a fully functional wasm setup condensing some of the work in the surrounding community, including javascript bindings for the most common emulator actions.
 
-To build this branch and obtain a WASM, js, and type definition files, run either of the following in the repo's root directory:
+To build and stage both WASM variants using the pinned Emscripten image, run from the repo root:
 
 ```
 # using local build from pinned emcc from emscripten/emsdk:6.0.5
-cd ./src/platform/wasm;
-npm run build:image && npm run build;
+cd src/platform/wasm
+npm run build:image && npm run build && npm run prepare
 ```
 
-```
-# using the latest emcc version and public mgba/wasm image
-docker run --rm -t -v $PWD:/home/mgba/src mgba/wasm
+To build only the default threaded variant with the public image, run from the repo root:
+
+```bash
+docker run --rm -t -v "$PWD:/home/mgba/src" mgba/wasm
 ```
 
-Once this has completed, your compiled files can be found at:
+The threaded build produces these files:
 
-```
+```text
 ./build-wasm/wasm/mgba.d.ts
 ./build-wasm/wasm/mgba.wrapper.js
 ./build-wasm/wasm/mgba.js
 ./build-wasm/wasm/mgba.wasm
+./build-wasm/wasm/mgba.wasm.map
 ./build-wasm/wasm/mgba.data
 ```
+
+The single-threaded build produces the same filenames in `./build-wasm-single/wasm/`. The staged package is in `src/platform/wasm/dist/`.
 
 ## Vanilla Browser Usage
 
@@ -59,7 +63,7 @@ Serve `mgba.wrapper.js`, `mgba.js`, `mgba.wasm`, and `mgba.data` from the same o
 </script>
 ```
 
-This core uses threads, so the page serving these files must enable cross-origin isolation:
+The default build uses threads, so the page serving these files must enable cross-origin isolation:
 
 ```
 Cross-Origin-Opener-Policy: same-origin
@@ -68,9 +72,11 @@ Cross-Origin-Embedder-Policy: require-corp
 
 All four files must be same-origin with the page because the threaded runtime starts its pthread worker from `mgba.js`.
 
+To run Without cross-origin isolation, use `./single/mgba.wrapper.js`. The single-threaded build does not support local GBA link or threaded video.
+
 ## Bundled Demo
 
-To test the repo's bundled vanilla sample page directly:
+To test the repo's bundled vanilla sample page directly, run the following and open `http://localhost:8000`:
 
 ```bash
 cd src/platform/wasm
@@ -78,7 +84,7 @@ npm run build:image && npm run build && npm run prepare
 npx statikk --coi --port 8000
 ```
 
-See `http://localhost:8000`.
+To run the single-threaded build instead, serve the same files with `npx statikk --port 8000`.
 
 Now you will have access to the following contract:
 

@@ -7,7 +7,11 @@
 
 #include "platform/opengl/gles2.h"
 
+#ifdef DISABLE_THREADING
+#include <mgba/core/rewind.h>
+#else
 #include <mgba/core/thread.h>
+#endif
 
 typedef struct {
 	double lastTime;
@@ -33,7 +37,14 @@ struct mEmscriptenRenderer {
 	AutoSaveStateTimer autoSaveStateTimer;
 
 	struct mSDLAudio audio;
+#ifdef DISABLE_THREADING
+	struct mCoreRewindContext rewind;
+	bool rewinding;
+	double lastTick;
+	double pendingFrames;
+#else
 	struct mCoreThread* thread;
+#endif
 
 	// persistent options for the core at runtime, limited
 	// subset of mCoreOptions and custom functionality

@@ -364,7 +364,7 @@ static void _drawShaderEx(struct mGLES2Context* context, struct mGLES2Shader* sh
 
 	glBindFramebuffer(GL_FRAMEBUFFER, shader->fbo);
 	if (!shader->fbo) {
-#ifdef GL_BACK_LEFT
+#if defined(GL_BACK_LEFT) && !defined(__EMSCRIPTEN__)
 		// Desktop OpenGL
 		glDrawBuffers(1, (GLenum[]) { GL_BACK_LEFT });
 #else

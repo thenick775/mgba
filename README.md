@@ -19,7 +19,7 @@ This is my fork of endrift's mGBA. My goal here was to make a fully functional w
 To build and stage both WASM variants using the pinned Emscripten image, run from the repo root:
 
 ```
-# using local build from pinned emcc from emscripten/emsdk:6.0.5
+# using local build from pinned emcc from emscripten/emsdk:7.0.5
 cd src/platform/wasm
 npm run build:image && npm run build && npm run prepare
 ```

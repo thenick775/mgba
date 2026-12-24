@@ -27,8 +27,16 @@ Module.loadGame = (romPath, savePathOverride) => {
   return false;
 };
 
+const pathExists = (path) => {
+  try {
+    return !!FS.lookupPath(path, { follow: true }).node;
+  } catch {
+    return false;
+  }
+};
+
 Module.getSave = () => {
-  const exists = FS.analyzePath(Module.saveName).exists;
+  const exists = pathExists(Module.saveName);
 
   return exists ? FS.readFile(Module.saveName) : null;
 };
@@ -44,11 +52,11 @@ Module.listSaves = () => {
 Module.FSInit = () => {
   return new Promise((resolve, reject) => {
     FS.mkdir("/data");
-    FS.mount(FS.filesystems.IDBFS, {}, "/data");
+    FS.mount(IDBFS, {}, "/data");
 
     // mount auto save directory, this should auto persist, while the data mount should not
     FS.mkdir("/autosave");
-    FS.mount(FS.filesystems.IDBFS, { autoPersist: true }, "/autosave");
+    FS.mount(IDBFS, { autoPersist: true }, "/autosave");
 
     // load data from IDBFS
     FS.syncfs(true, (err) => {
@@ -370,7 +378,7 @@ Module.loadAutoSaveState = () => {
 };
 
 Module.getAutoSaveState = () => {
-  const exists = FS.analyzePath(Module.autoSaveStateName).exists;
+  const exists = pathExists(Module.autoSaveStateName);
 
   return exists
     ? {

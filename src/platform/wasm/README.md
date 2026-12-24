@@ -82,7 +82,7 @@ Then instantiate the emulator as follows:
 
 ## Cross-origin Isolation
 
-This core uses threads, so the page serving these files must enable cross-origin isolation:
+The default build uses threads, so the page serving it must enable cross-origin isolation:
 
 ```
 Cross-Origin-Opener-Policy: same-origin
@@ -90,6 +90,8 @@ Cross-Origin-Embedder-Policy: require-corp
 ```
 
 All four files must be same-origin with the page because the threaded runtime starts its pthread worker from `mgba.js`.
+
+Use `@thenick775/mgba-wasm/single` when importing to run without cross-origin isolation. This alternative single threaded build does not support local GBA link or threaded video.
 
 ## API
 

@@ -54,8 +54,8 @@ jobs:
         run: |
           set -euo pipefail
 
-          mkdir -p "${GITHUB_WORKSPACE}/build-wasm"
-          chmod 0777 "${GITHUB_WORKSPACE}/build-wasm"
+          mkdir -p "$GITHUB_WORKSPACE"/build-wasm{,-single}
+          chmod 0777 "$GITHUB_WORKSPACE"/build-wasm{,-single}
 
           npm run build
 
@@ -63,17 +63,20 @@ jobs:
         working-directory: src/platform/wasm
         run: npm run prepare
 
-      - name: Ensure output
+      - name: Verify staged artifacts
         working-directory: src/platform/wasm
         run: |
           set -euo pipefail
 
-          test -f dist/mgba.js
-          test -f dist/mgba.d.ts
-          test -f dist/mgba.wasm 
-          test -f dist/mgba.wasm.map
+          for dir in dist dist/single; do
+            for file in mgba.wrapper.js mgba.js mgba.wasm mgba.wasm.map; do
+              test -s "$dir/$file"
+            done
+          done
+          test -s dist/mgba.data
+          test -s dist/mgba.d.ts
 
-          ls -larth dist
+          ls -larRth dist
 
       - name: Upload dist artifact
         uses: actions/upload-artifact@v6

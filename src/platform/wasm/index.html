@@ -293,6 +293,49 @@
         transform: translateY(1px);
       }
 
+      .rewind-row {
+        align-items: center;
+        display: flex;
+        justify-content: space-between;
+      }
+
+      #rewind {
+        appearance: none;
+        background: #374151;
+        border: 0;
+        border-radius: 999px;
+        cursor: pointer;
+        height: 24px;
+        position: relative;
+        transition: background 120ms ease;
+        width: 44px;
+      }
+
+      #rewind::after {
+        background: #f8fafc;
+        border-radius: 50%;
+        content: "";
+        height: 18px;
+        left: 3px;
+        position: absolute;
+        top: 3px;
+        transition: transform 120ms ease;
+        width: 18px;
+      }
+
+      #rewind:checked {
+        background: #2563eb;
+      }
+
+      #rewind:checked::after {
+        transform: translateX(20px);
+      }
+
+      #rewind:disabled {
+        cursor: not-allowed;
+        opacity: 0.55;
+      }
+
       .touch-button[data-button="up"] {
         grid-area: up;
       }
@@ -486,6 +529,17 @@
             <button id="load-state" type="button">Load State</button>
           </div>
 
+          <label class="rewind-row" for="rewind">
+            <span>Rewind</span>
+            <input id="rewind" type="checkbox" role="switch" disabled />
+          </label>
+
+          <label class="volume-row" for="fast-forward">
+            <span>Fast Forward</span>
+            <input id="fast-forward" type="range" min="1" max="5" value="1" />
+            <span id="fast-forward-value">1x</span>
+          </label>
+
           <label class="volume-row" for="volume">
             <span>Volume</span>
             <input id="volume" type="range" min="0" max="200" value="100" />
@@ -500,11 +554,19 @@
       </section>
     </main>
     <script type="module">
-      import mGBA from "./dist/mgba.wrapper.js";
+      const useThreadedBuild = globalThis.crossOriginIsolated;
+      const { default: mGBA } = await import(
+        useThreadedBuild
+          ? "./dist/mgba.wrapper.js"
+          : "./dist/single/mgba.wrapper.js"
+      );
 
       const canvas = document.getElementById("canvas");
       const romInput = document.getElementById("rom");
       const pauseToggleButton = document.getElementById("pause-toggle");
+      const rewindInput = document.getElementById("rewind");
+      const fastForwardInput = document.getElementById("fast-forward");
+      const fastForwardValue = document.getElementById("fast-forward-value");
       const downloadSaveButton = document.getElementById("download-save");
       const saveStateButton = document.getElementById("save-state");
       const loadStateButton = document.getElementById("load-state");
@@ -525,9 +587,25 @@
       };
 
       let isPaused = false;
+      let isRewinding = false;
 
       const syncPauseUI = () => {
         pauseToggleButton.textContent = isPaused ? "Resume" : "Pause";
+      };
+
+      const syncFastForwardUI = () => {
+        fastForwardInput.value = String(Module.getFastForwardMultiplier());
+        fastForwardValue.textContent = fastForwardInput.value + "x";
+      };
+
+      const setRewinding = (rewinding) => {
+        if (isRewinding === rewinding) {
+          return;
+        }
+
+        isRewinding = rewinding;
+        rewindInput.checked = rewinding;
+        Module.toggleRewind(rewinding);
       };
 
       const pressedButtons = new Map();
@@ -557,7 +635,12 @@
       await Module.FSInit();
 
       version.textContent =
-        Module.version.projectName + " " + Module.version.projectVersion;
+        Module.version.projectName +
+        " " +
+        Module.version.projectVersion +
+        " (" +
+        Module.version.buildVariant +
+        ")";
       volumeInput.value = "100";
       volumeValue.textContent = "100%";
       syncPauseUI();
@@ -587,6 +670,8 @@
           const didLoad = Module.loadGame("/data/games/" + file.name);
           if (didLoad) {
             syncVolumeUI();
+            syncFastForwardUI();
+            rewindInput.disabled = false;
           }
           setStatus(
             didLoad ? "Running " + file.name : "Failed to load " + file.name,
@@ -607,6 +692,16 @@
         }
 
         syncPauseUI();
+      });
+
+      fastForwardInput.addEventListener("input", () => {
+        const multiplier = Number(fastForwardInput.value);
+        Module.setFastForwardMultiplier(multiplier);
+        fastForwardValue.textContent = multiplier + "x";
+      });
+
+      rewindInput.addEventListener("change", () => {
+        setRewinding(rewindInput.checked);
       });
 
       downloadSaveButton.addEventListener("click", () => {

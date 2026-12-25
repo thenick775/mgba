@@ -37,6 +37,12 @@ struct mEmscriptenRenderer {
 	AutoSaveStateTimer autoSaveStateTimer;
 
 	struct mSDLAudio audio;
+	struct {
+		SDL_GameController* pad;
+		uint32_t keyboardKeys, directKeys, padKeys;
+		bool padAvailable, padNeedsNeutral;
+		bool background, paused;
+	} input;
 #ifdef DISABLE_THREADING
 	struct mCoreRewindContext rewind;
 	bool rewinding;
@@ -44,6 +50,7 @@ struct mEmscriptenRenderer {
 	double pendingFrames;
 #else
 	struct mCoreThread* thread;
+	uint32_t singlePlayerKeys;
 #endif
 
 	// persistent options for the core at runtime, limited
@@ -60,6 +67,7 @@ struct mEmscriptenRenderer {
 	bool timestepSync;
 	bool threadedVideo;
 	bool rewindEnable;
+	bool gamepadInputEnabled;
 	bool showFpsCounter;
 	bool restoreAutoSaveStateOnLoad;
 	bool autoSaveStateEnable;

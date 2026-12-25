@@ -284,6 +284,13 @@ Module.bindKey = (bindingName, inputName) => {
   bindKey(bindingName, keyBindings.get(inputName.toLowerCase()));
 };
 
+Module.getGamepadStatus = () => {
+  const ptr = cwrap("getGamepadName", "number", [])();
+  if (!ptr) return { state: "unavailable" };
+  const name = UTF8ToString(ptr);
+  return name ? { state: "connected", name } : { state: "waiting" };
+};
+
 Module.pauseGame = () => {
   const pauseGame = cwrap("pauseGame", null, []);
   pauseGame();
@@ -503,12 +510,14 @@ const coreCallbackStore = {
   videoFrameStartedCallbackPtr: null,
   autoSaveStateCapturedCallbackPtr: null,
   autoSaveStateLoadedCallbackPtr: null,
+  gamepadStatusChangedCallbackPtr: null,
 };
 
 // adds user callbacks to the callback store, and makes function(s) available to the core in c
 // passing null clears the callback, allowing for partial additions/removals of callbacks
 Module.addCoreCallbacks = (callbacks) => {
   const addCoreCallbacks = cwrap("addCoreCallbacks", null, [
+    "number",
     "number",
     "number",
     "number",
@@ -544,6 +553,7 @@ Module.addCoreCallbacks = (callbacks) => {
     coreCallbackStore.videoFrameStartedCallbackPtr,
     coreCallbackStore.autoSaveStateCapturedCallbackPtr,
     coreCallbackStore.autoSaveStateLoadedCallbackPtr,
+    coreCallbackStore.gamepadStatusChangedCallbackPtr,
   );
 };
 
@@ -563,6 +573,12 @@ Module.setCoreSettings = (coreSettings) => {
     setIntegerCoreSetting(
       "allowOpposingDirections",
       coreSettings.allowOpposingDirections,
+    );
+
+  if (coreSettings.gamepadInputEnabled !== undefined)
+    setIntegerCoreSetting(
+      "gamepadInputEnabled",
+      coreSettings.gamepadInputEnabled,
     );
 
   if (coreSettings.rewindBufferCapacity !== undefined)

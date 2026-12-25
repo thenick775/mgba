@@ -29,6 +29,7 @@
 
 // global renderer
 static struct mEmscriptenRenderer* renderer = NULL;
+static void releaseInputs(void);
 
 enum AutoSaveStateMode {
 	AUTO_SAVE_STATE_LOAD,
@@ -48,6 +49,7 @@ typedef struct {
 
 	struct mCore* cores[MAX_GBAS];
 	struct mCoreThread* threads[MAX_GBAS];
+	uint32_t inputKeys[MAX_GBAS];
 	mColor* outputBuffers[MAX_GBAS];
 	struct GBASIOLockstepCoordinator coordinator;
 	struct GBASIOLockstepDriver sioDrivers[MAX_GBAS];
@@ -102,8 +104,9 @@ static bool linkPlayerIndexValid(int player) {
 }
 
 static struct mCore* activeInputCore(void) {
-	if (linkPlayerIndexValid(linkSession ? linkSession->activePlayer : 0)) {
-		return linkSession->cores[linkSession->activePlayer - 1];
+	if (linkSession) {
+		return linkSession->running && linkPlayerIndexValid(linkSession->activePlayer)
+		           ? linkSession->cores[linkSession->activePlayer - 1] : NULL;
 	}
 	return renderer ? renderer->core : NULL;
 }
@@ -122,6 +125,8 @@ static void destroyLinkSession(void) {
 		return;
 	}
 
+	releaseInputs();
+	linkSession->running = false;
 	destroyGLES2Display();
 
 	if (renderer->audio.core) {
@@ -202,6 +207,7 @@ typedef struct {
 	void (*videoFrameStarted)(void*);
 	void (*autoSaveStateCaptured)(void*);
 	void (*autoSaveStateLoaded)(void*);
+	void (*gamepadStatusChanged)(void*);
 } CallbackStorage;
 
 static CallbackStorage callbackStorage;
@@ -261,17 +267,120 @@ EMSCRIPTEN_KEEPALIVE bool screenshot(char* fileName) {
 	return success;
 }
 
-EMSCRIPTEN_KEEPALIVE void buttonPress(int id) {
+static uint32_t keyBit(int id) {
+	return id >= 0 && id < GBA_KEY_MAX ? 1U << id : 0;
+}
+
+static void applyCoreKeys(struct mCore* core, uint32_t keys) {
+	if (core->getKeys(core) != keys) {
+		core->setKeys(core, keys);
+	}
+}
+
+#ifndef DISABLE_THREADING
+static void applyThreadInput(struct mCoreThread* thread) {
+	uint32_t keys;
+	ATOMIC_LOAD(keys, *(uint32_t*) thread->userData);
+	applyCoreKeys(thread->core, keys);
+}
+#endif
+
+static void applyInput(void) {
 	struct mCore* core = activeInputCore();
-	if (core) {
-		core->addKeys(core, 1 << id);
+	if (!core) {
+		return;
+	}
+	uint32_t keys = renderer->input.keyboardKeys | renderer->input.directKeys | renderer->input.padKeys;
+#ifndef DISABLE_THREADING
+	// A synchronous JS callback can arrive while the CPU is waiting on the browser.
+	// Never interrupt it or take its frame/audio locks from the input path.
+	uint32_t* target = linkSession ? &linkSession->inputKeys[linkSession->activePlayer - 1] : &renderer->singlePlayerKeys;
+	ATOMIC_STORE(*target, keys);
+#else
+	applyCoreKeys(core, keys);
+#endif
+}
+
+EMSCRIPTEN_KEEPALIVE void buttonPress(int id) {
+	if (activeInputCore() && !renderer->input.paused && !renderer->input.background) {
+		renderer->input.directKeys |= keyBit(id);
+		applyInput();
 	}
 }
 
 EMSCRIPTEN_KEEPALIVE void buttonUnpress(int id) {
+	renderer->input.directKeys &= ~keyBit(id);
+	applyInput();
+}
+
+static void resetGamepadInput(void) {
+	renderer->input.padNeedsNeutral = true;
+	renderer->input.padKeys = 0;
+	applyInput();
+}
+
+static void releaseInputs(void) {
+	SDL_FlushEvents(SDL_KEYDOWN, SDL_KEYUP);
+	renderer->input.keyboardKeys = renderer->input.directKeys = 0;
+	resetGamepadInput();
+}
+
+EMSCRIPTEN_KEEPALIVE const char* getGamepadName(void) {
+	if (!renderer || !renderer->input.pad) {
+		return renderer && renderer->input.padAvailable ? "" : NULL;
+	}
+	const char* name = SDL_GameControllerName(renderer->input.pad);
+	return name && name[0] ? name : "Game controller";
+}
+
+static void updateGamepad(void) {
+	SDL_GameController* previous = renderer->input.pad;
+	if (!renderer->input.padAvailable || (previous && SDL_GameControllerGetAttached(previous))) {
+		return;
+	}
+	const char* previousName = getGamepadName();
+	renderer->input.pad = NULL;
+	if (previous) {
+		resetGamepadInput();
+	}
+	int count = SDL_NumJoysticks();
+	for (int i = 0; i < count; ++i) {
+		if (SDL_IsGameController(i) && (renderer->input.pad = SDL_GameControllerOpen(i))) {
+			break;
+		}
+	}
+	bool changed = strcmp(previousName, getGamepadName()) != 0;
+	if (previous) {
+		SDL_GameControllerClose(previous);
+	}
+	if (changed && callbackStorage.gamepadStatusChanged) {
+		callbackStorage.gamepadStatusChanged(NULL);
+	}
+}
+
+static void pollGamepad(void) {
 	struct mCore* core = activeInputCore();
-	if (core) {
-		core->clearKeys(core, 1 << id);
+	SDL_GameController* pad = renderer->input.pad;
+	if (!pad || !renderer->gamepadInputEnabled || !core || renderer->input.background) {
+		return;
+	}
+	const struct mInputMap* map = &core->inputMap;
+	uint32_t keys = 0;
+	for (int i = 0; i < SDL_CONTROLLER_AXIS_MAX; ++i) {
+		keys |= keyBit(mInputMapAxis(map, SDL_BINDING_CONTROLLER, i, SDL_GameControllerGetAxis(pad, i)));
+	}
+	for (int i = 0; i < SDL_CONTROLLER_BUTTON_MAX; ++i) {
+		if (SDL_GameControllerGetButton(pad, i)) {
+			keys |= keyBit(mInputMapKey(map, SDL_BINDING_CONTROLLER, i));
+		}
+	}
+	if (renderer->input.padNeedsNeutral) {
+		renderer->input.padNeedsNeutral = keys != 0;
+		return;
+	}
+	if (keys != renderer->input.padKeys) {
+		renderer->input.padKeys = keys;
+		applyInput();
 	}
 }
 
@@ -395,12 +504,14 @@ EMSCRIPTEN_KEEPALIVE int getFastForwardMultiplier() {
 }
 
 EMSCRIPTEN_KEEPALIVE void quitGame() {
+	renderer->input.paused = false;
 #ifndef DISABLE_THREADING
 	destroyLinkSession();
 #endif
 
 	if (renderer->core) {
 		emscripten_pause_main_loop();
+		releaseInputs();
 		if (renderer->audio.core) {
 			mSDLPauseAudio(&renderer->audio);
 			mSDLDeinitAudio(&renderer->audio);
@@ -432,6 +543,19 @@ EMSCRIPTEN_KEEPALIVE void quitGame() {
 }
 
 EMSCRIPTEN_KEEPALIVE void quitMgba() {
+	emscripten_cancel_main_loop();
+	quitGame();
+	if (renderer->input.padAvailable) {
+		if (renderer->input.pad) {
+			SDL_GameControllerClose(renderer->input.pad);
+			renderer->input.pad = NULL;
+		}
+		SDL_QuitSubSystem(SDL_INIT_GAMECONTROLLER);
+		renderer->input.padAvailable = false;
+		if (callbackStorage.gamepadStatusChanged) {
+			callbackStorage.gamepadStatusChanged(NULL);
+		}
+	}
 	exit(0);
 }
 
@@ -474,6 +598,7 @@ EMSCRIPTEN_KEEPALIVE void quickReload() {
 	struct VFile* vf =
 	    renderer->core && renderer->restoreAutoSaveStateOnLoad ? openAutoSaveStateFile(AUTO_SAVE_STATE_LOAD) : NULL;
 	if (beginCoreAccess()) {
+		releaseInputs();
 #ifdef DISABLE_THREADING
 		mCoreRewindContextDeinit(&renderer->rewind);
 		renderer->rewinding = false;
@@ -492,6 +617,8 @@ EMSCRIPTEN_KEEPALIVE void quickReload() {
 }
 
 EMSCRIPTEN_KEEPALIVE void pauseGame() {
+	renderer->input.paused = true;
+	releaseInputs();
 	mSDLPauseAudio(&renderer->audio);
 
 #ifdef DISABLE_THREADING
@@ -503,18 +630,19 @@ EMSCRIPTEN_KEEPALIVE void pauseGame() {
 #endif
 
 	renderer->autoSaveStateTimer.lastTime = 0;
-
 	emscripten_pause_main_loop();
 }
 
 EMSCRIPTEN_KEEPALIVE void resumeGame() {
+	renderer->input.paused = false;
+	renderer->input.background = true;
 	mSDLResumeAudio(&renderer->audio);
 
 #ifndef DISABLE_THREADING
 	if (renderer->thread)
 		mCoreThreadUnpause(renderer->thread);
 #endif
-
+	updateGamepad();
 	emscripten_resume_main_loop();
 }
 
@@ -527,6 +655,10 @@ EMSCRIPTEN_KEEPALIVE void resumeAudio() {
 }
 
 EMSCRIPTEN_KEEPALIVE void setEventEnable(bool toggle) {
+	if (!toggle) {
+		renderer->input.keyboardKeys = 0;
+		applyInput();
+	}
 	int state = toggle ? SDL_ENABLE : SDL_DISABLE;
 	SDL_EventState(SDL_TEXTINPUT, state);
 	SDL_EventState(SDL_KEYDOWN, state);
@@ -620,6 +752,7 @@ bool mGLES2Init(struct mEmscriptenRenderer* renderer, int width, int height) {
 		return false;
 	}
 	SDL_GL_MakeCurrent(renderer->window, renderer->glCtx);
+	renderer->input.background = true;
 	SDL_GL_SetSwapInterval(1); // VSync
 
 	SDL_SetWindowMinimumSize(renderer->window, width, height);
@@ -720,7 +853,12 @@ EMSCRIPTEN_KEEPALIVE bool loadGame(const char* name, const char* savePathOverrid
 	mCoreConfigLoadDefaults(&renderer->core->config, &defaultConfigOpts);
 	mCoreLoadConfig(renderer->core);
 
-	mCoreLoadFile(renderer->core, name);
+	if (!mCoreLoadFile(renderer->core, name)) {
+		mCoreConfigDeinit(&renderer->core->config);
+		renderer->core->deinit(renderer->core);
+		renderer->core = NULL;
+		return false;
+	}
 	mCoreConfigSetDefaultIntValue(&renderer->core->config, "timestepSync", renderer->timestepSync);
 	mCoreConfigSetDefaultValue(&renderer->core->config, "idleOptimization", "detect");
 	renderer->core->reloadConfigOption(renderer->core, "idleOptimization", &renderer->core->config);
@@ -768,6 +906,7 @@ EMSCRIPTEN_KEEPALIVE bool loadGame(const char* name, const char* savePathOverrid
 	    },
 	    displayW, displayH);
 
+	updateGamepad();
 	emscripten_resume_main_loop();
 	return true;
 }
@@ -859,10 +998,7 @@ EMSCRIPTEN_KEEPALIVE bool linkLocalStartSession(const char* player1RomPath, cons
 		return false;
 	}
 
-	if (renderer->core && renderer->thread) {
-		quitGame();
-	}
-	destroyLinkSession();
+	quitGame();
 	linkSession = calloc(1, sizeof(mEmscriptenLinkSession));
 	if (!linkSession) {
 		return false;
@@ -870,7 +1006,6 @@ EMSCRIPTEN_KEEPALIVE bool linkLocalStartSession(const char* player1RomPath, cons
 
 	linkSession->playerCount = 2;
 	linkSession->activePlayer = 1;
-	linkSession->running = true;
 	GBASIOLockstepCoordinatorInit(&linkSession->coordinator);
 
 	if (!setupLinkCore(0, player1RomPath, player1SavePath)) {
@@ -906,6 +1041,8 @@ EMSCRIPTEN_KEEPALIVE bool linkLocalStartSession(const char* player1RomPath, cons
 		}
 		memset(linkSession->threads[i], 0, sizeof(struct mCoreThread));
 		linkSession->threads[i]->core = linkSession->cores[i];
+		linkSession->threads[i]->userData = &linkSession->inputKeys[i];
+		linkSession->threads[i]->frameCallback = applyThreadInput;
 		linkSession->threads[i]->logger.logger = &logCtx;
 		linkSession->users[i].d.thread = linkSession->threads[i];
 		if (!mCoreThreadStart(linkSession->threads[i])) {
@@ -918,20 +1055,25 @@ EMSCRIPTEN_KEEPALIVE bool linkLocalStartSession(const char* player1RomPath, cons
 		destroyLinkSession();
 		return false;
 	}
+	linkSession->running = true;
 	setLinkAudioPlayer(1);
 	mSDLResumeAudio(&renderer->audio);
 
+	updateGamepad();
 	emscripten_resume_main_loop();
 	return true;
 }
 
 EMSCRIPTEN_KEEPALIVE void linkLocalStopSession(void) {
 	destroyLinkSession();
-	emscripten_resume_main_loop();
+	if (!renderer->core) {
+		emscripten_pause_main_loop();
+	}
 }
 
 EMSCRIPTEN_KEEPALIVE void linkLocalSetActivePlayer(int player) {
-	if (linkPlayerIndexValid(player)) {
+	if (linkPlayerIndexValid(player) && linkSession->running && player != linkSession->activePlayer) {
+		releaseInputs();
 		linkSession->activePlayer = player;
 		setLinkAudioPlayer(player);
 	}
@@ -984,7 +1126,8 @@ EMSCRIPTEN_KEEPALIVE void
 addCoreCallbacks(void (*alarmCallbackPtr)(void*), void (*coreCrashedCallbackPtr)(void*),
                  void (*keysReadCallbackPtr)(void*), void (*saveDataUpdatedCallbackPtr)(void*),
                  void (*videoFrameEndedCallbackPtr)(void*), void (*videoFrameStartedCallbackPtr)(void*),
-                 void (*autoSaveStateCapturedCallbackPtr)(void*), void (*autoSaveStateLoadedCallbackPtr)(void*)) {
+                 void (*autoSaveStateCapturedCallbackPtr)(void*), void (*autoSaveStateLoadedCallbackPtr)(void*),
+                 void (*gamepadStatusChangedCallbackPtr)(void*)) {
 	struct mCoreCallbacks callbacks = { };
 
 #ifdef DISABLE_THREADING
@@ -1027,6 +1170,7 @@ addCoreCallbacks(void (*alarmCallbackPtr)(void*), void (*coreCrashedCallbackPtr)
 #endif
 	callbackStorage.autoSaveStateCaptured = autoSaveStateCapturedCallbackPtr;
 	callbackStorage.autoSaveStateLoaded = autoSaveStateLoadedCallbackPtr;
+	callbackStorage.gamepadStatusChanged = gamepadStatusChangedCallbackPtr;
 
 #ifndef DISABLE_THREADING
 	if (linkSession && linkSession->running) {
@@ -1067,6 +1211,13 @@ EMSCRIPTEN_KEEPALIVE void setLogCallback(void (*logCallbackPtr)(int, const char*
 }
 
 EMSCRIPTEN_KEEPALIVE void setIntegerCoreSetting(char* settingName, int value) {
+	if (strcmp(settingName, "gamepadInputEnabled") == 0) {
+		if ((value == true || value == false) && renderer->gamepadInputEnabled != value) {
+			renderer->gamepadInputEnabled = value;
+			resetGamepadInput();
+		}
+		return;
+	}
 #ifdef DISABLE_THREADING
 	if (strcmp(settingName, "threadedVideo") == 0 || (strcmp(settingName, "baseFpsTarget") == 0 && value <= 0)) {
 		return;
@@ -1229,17 +1380,17 @@ static void handleKeypressCore(const struct SDL_KeyboardEvent* event) {
 		toggleRewind(event->type == SDL_KEYDOWN);
 		return;
 	}
-	int key = -1;
-	if (!(event->keysym.mod & ~(KMOD_NUM | KMOD_CAPS))) {
-		key = mInputMapKey(&renderer->core->inputMap, SDL_BINDING_KEY, event->keysym.sym);
+	struct mCore* core = activeInputCore();
+	if (!core || event->repeat) {
+		return;
 	}
-	if (key != -1) {
-		if (event->type == SDL_KEYDOWN) {
-			renderer->core->addKeys(renderer->core, 1 << key);
-		} else {
-			renderer->core->clearKeys(renderer->core, 1 << key);
-		}
+	uint32_t bit = keyBit(mInputMapKey(&core->inputMap, SDL_BINDING_KEY, event->keysym.sym));
+	if (event->type == SDL_KEYUP) {
+		renderer->input.keyboardKeys &= ~bit;
+	} else if (!(event->keysym.mod & ~(KMOD_NUM | KMOD_CAPS))) {
+		renderer->input.keyboardKeys |= bit;
 	}
+	applyInput();
 }
 
 // fps utilities
@@ -1283,27 +1434,34 @@ void updateAutoSaveState() {
 
 // emscripten main run loop
 void runLoop() {
+	if (!activeInputCore()) {
+		emscripten_pause_main_loop();
+		return;
+	}
 	union SDL_Event event;
+	while (SDL_PollEvent(&event)) {
+		switch (event.type) {
+		case SDL_CONTROLLERDEVICEADDED:
+		case SDL_CONTROLLERDEVICEREMOVED:
+			updateGamepad();
+			break;
+		case SDL_KEYDOWN:
+		case SDL_KEYUP:
+			if (!renderer->input.background) {
+				handleKeypressCore(&event.key);
+			}
+			break;
+		}
+	}
+	// Ignore queued keys across focus loss; resume from the window's current state.
+	if (renderer->input.background && renderer->window) {
+		const Uint32 required = SDL_WINDOW_INPUT_FOCUS | SDL_WINDOW_SHOWN;
+		renderer->input.background = (SDL_GetWindowFlags(renderer->window) & required) != required;
+	}
+	pollGamepad();
 
 #ifndef DISABLE_THREADING
 	if (linkSession && linkSession->running) {
-		while (SDL_PollEvent(&event)) {
-			switch (event.type) {
-			case SDL_KEYDOWN:
-			case SDL_KEYUP:
-				if (linkPlayerIndexValid(linkSession->activePlayer)) {
-					struct mCore* core = linkSession->cores[linkSession->activePlayer - 1];
-					if (core) {
-						struct mCore* previousCore = renderer->core;
-						renderer->core = core;
-						handleKeypressCore(&event.key);
-						renderer->core = previousCore;
-					}
-				}
-				break;
-			};
-		}
-
 		if (linkPlayerIndexValid(linkSession->activePlayer)) {
 			int index = linkSession->activePlayer - 1;
 			struct mCore* core = linkSession->cores[index];
@@ -1338,6 +1496,8 @@ void runLoop() {
 			memset(renderer->thread, 0, sizeof(struct mCoreThread));
 
 			renderer->thread->core = renderer->core;
+			renderer->thread->userData = &renderer->singlePlayerKeys;
+			renderer->thread->frameCallback = applyThreadInput;
 			renderer->thread->logger.logger = &logCtx;
 			bool didFail = !mCoreThreadStart(renderer->thread);
 			if (didFail)
@@ -1360,14 +1520,6 @@ void runLoop() {
 		if (mCoreThreadIsActive(renderer->thread))
 #endif
 		{
-			while (SDL_PollEvent(&event)) {
-				switch (event.type) {
-				case SDL_KEYDOWN:
-				case SDL_KEYUP:
-					handleKeypressCore(&event.key);
-					break;
-				};
-			}
 #ifdef DISABLE_THREADING
 			struct mCore* core = renderer->core;
 			double now = emscripten_get_now();
@@ -1424,10 +1576,6 @@ void runLoop() {
 			updateFPS();
 		if (renderer->autoSaveStateEnable)
 			updateAutoSaveState();
-	} else {
-		// dont run the main loop if there is no core,  we don't
-		// want to handle events unless the core is running for now
-		emscripten_pause_main_loop();
 	}
 }
 
@@ -1488,8 +1636,18 @@ CONSTRUCTOR(premain) {
 	setupConstants();
 }
 
-int excludeKeys(void* userdata, SDL_Event* event) {
+static int SDLCALL filterInputEvent(void* userdata, SDL_Event* event) {
 	UNUSED(userdata);
+	// Release on delivery: a hidden tab may not run another frame.
+	if (event->type == SDL_WINDOWEVENT && renderer->window && event->window.windowID == SDL_GetWindowID(renderer->window) &&
+	    (event->window.event == SDL_WINDOWEVENT_FOCUS_LOST || event->window.event == SDL_WINDOWEVENT_HIDDEN)) {
+		renderer->input.background = true;
+		renderer->input.keyboardKeys = renderer->input.directKeys = 0;
+		resetGamepadInput();
+	}
+	if (event->type != SDL_KEYDOWN && event->type != SDL_KEYUP) {
+		return 1;
+	}
 
 	switch (event->key.keysym.sym) {
 	case SDLK_TAB: // ignored for a11y during gameplay
@@ -1503,6 +1661,7 @@ int excludeKeys(void* userdata, SDL_Event* event) {
 int main() {
 	renderer = malloc(sizeof(struct mEmscriptenRenderer));
 	memset(renderer, 0, sizeof(struct mEmscriptenRenderer));
+	renderer->input.padNeedsNeutral = true;
 
 	renderer->audio.sampleRate = 48000;
 	renderer->audio.samples = 1024;
@@ -1535,7 +1694,8 @@ int main() {
 	SDL_Init(SDL_INIT_VIDEO);
 
 	// exclude specific key events
-	SDL_SetEventFilter(excludeKeys, NULL);
+	SDL_SetEventFilter(filterInputEvent, NULL);
+	renderer->input.padAvailable = SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) == 0;
 
 	emscripten_set_main_loop(runLoop, 0, 1);
 

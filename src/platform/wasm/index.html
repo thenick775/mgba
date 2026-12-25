@@ -548,6 +548,7 @@
 
           <div class="meta">
             <span id="version"></span>
+            <span id="gamepad-status"></span>
             <span class="status" id="status">Initializing...</span>
           </div>
         </div>
@@ -633,6 +634,19 @@
 
       const Module = await mGBA({ canvas });
       await Module.FSInit();
+      const gamepadStatus = document.getElementById("gamepad-status");
+      const updateGamepadStatus = () => {
+        const { state, name } = Module.getGamepadStatus();
+        gamepadStatus.textContent =
+          state === "connected"
+            ? "Controller: " + name
+            : state === "waiting"
+              ? "Press a controller button during gameplay to connect."
+              : "Controller input unavailable.";
+      };
+      Module.addCoreCallbacks({ gamepadStatusChangedCallback: updateGamepadStatus });
+      updateGamepadStatus();
+      Module.setCoreSettings({ gamepadInputEnabled: true });
 
       version.textContent =
         Module.version.projectName +

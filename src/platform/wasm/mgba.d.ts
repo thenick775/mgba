@@ -1,6 +1,11 @@
 /// <reference types="emscripten" />
 
 declare namespace mGBA {
+  export type GamepadStatus =
+    | { readonly state: "unavailable" }
+    | { readonly state: "waiting" }
+    | { readonly state: "connected"; readonly name: string };
+
   /**
    * Common filesystem paths for the embedded virtual file system (IDBFS).
    *
@@ -59,6 +64,9 @@ declare namespace mGBA {
      * Callback fired when the emulation core has finished loading an auto save state.
      */
     autoSaveStateLoadedCallback?: (() => void) | null;
+
+    /** Called for controller status changes detected at game start, on resume, or during gameplay. */
+    gamepadStatusChangedCallback?: (() => void) | null;
   };
 
   export type LogLevel =
@@ -98,6 +106,9 @@ declare namespace mGBA {
   };
 
   export type coreSettings = {
+    /** Enable input from one SDL controller. Defaults to false; discovery is independent. */
+    gamepadInputEnabled?: boolean;
+
     /**
      * Number of frames to skip rendering between screen paints.
      *
@@ -313,6 +324,8 @@ declare namespace mGBA {
      * @param inputName - GBA input/action (ex. "A", "B", "Start", "Up").
      */
     bindKey(bindingName: string, inputName: string): void;
+
+    getGamepadStatus(): GamepadStatus;
 
     /**
      * Presses a named emulated button.

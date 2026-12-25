@@ -132,6 +132,7 @@ Input management:
 - `buttonPress(name)`
 - `buttonUnpress(name)`
 - `toggleInput(enabled)`
+- `getGamepadStatus()`
 
 Save data and save states:
 

@@ -1,10 +1,10 @@
 # mGBA-wasm
 
-This package is a bundled version of my [mGBA fork](https://github.com/thenick775/mgba/tree/feature/wasm) compiled to webassembly.
+A stateful, browser-first Game Boy and Game Boy Advance emulator core built on mGBA and compiled to WebAssembly.
 
-This core is framework agnostic, and can be instantiated in any framework, including vanilla javascript.
+Built from my [fork of mGBA](https://github.com/thenick775/mgba/tree/feature/wasm), this core is distributed as an npm package with a typed, framework-agnostic API, designed for easy integration into modern frontend frameworks and vanilla JavaScript applications alike.
 
-See the [api documentation](https://thenick775.github.io/mgba/) for in depth details.
+See the [API documentation](https://thenick775.github.io/mgba/) for an in-depth look at the core and its capabilities.
 
 This core currently powers [gbajs3](https://gba.nicholas-vancise.dev)!
 
@@ -82,7 +82,7 @@ Then instantiate the emulator as follows:
 
 ## Cross-origin Isolation
 
-The default build uses threads, so the page serving it must enable cross-origin isolation:
+The default exported build uses threads, the page serving it must enable cross-origin isolation:
 
 ```
 Cross-Origin-Opener-Policy: same-origin
@@ -91,7 +91,11 @@ Cross-Origin-Embedder-Policy: require-corp
 
 All four files must be same-origin with the page because the threaded runtime starts its pthread worker from `mgba.js`.
 
-Use `@thenick775/mgba-wasm/single` when importing to run without cross-origin isolation. This alternative single threaded build does not support local GBA link or threaded video.
+### Running without threads/cross-origin isolation
+
+Use `@thenick775/mgba-wasm/single` when importing to run the core without requiring cross-origin isolation.
+
+This alternative single threaded build entrypoint does not support local GBA link or threaded video.
 
 ## API
 

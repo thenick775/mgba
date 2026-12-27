@@ -65,8 +65,11 @@ declare namespace mGBA {
      */
     autoSaveStateLoadedCallback?: (() => void) | null;
 
-    /** Called for controller status changes detected at game start, on resume, or during gameplay. */
-    gamepadStatusChangedCallback?: (() => void) | null;
+    /** Called when a controller connects. */
+    gamepadConnectedCallback?: (() => void) | null;
+
+    /** Called when the active controller disconnects. */
+    gamepadDisconnectedCallback?: (() => void) | null;
   };
 
   export type LogLevel =

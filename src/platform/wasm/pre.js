@@ -285,9 +285,12 @@ Module.bindKey = (bindingName, inputName) => {
 };
 
 Module.getGamepadStatus = () => {
-  const ptr = cwrap("getGamepadName", "number", [])();
-  if (!ptr) return { state: "unavailable" };
-  const name = UTF8ToString(ptr);
+  const getGamepadName = cwrap("getGamepadName", "number", []);
+  const namePtr = getGamepadName();
+
+  if (!namePtr) return { state: "unavailable" };
+
+  const name = UTF8ToString(namePtr);
   return name ? { state: "connected", name } : { state: "waiting" };
 };
 
@@ -510,13 +513,15 @@ const coreCallbackStore = {
   videoFrameStartedCallbackPtr: null,
   autoSaveStateCapturedCallbackPtr: null,
   autoSaveStateLoadedCallbackPtr: null,
-  gamepadStatusChangedCallbackPtr: null,
+  gamepadConnectedCallbackPtr: null,
+  gamepadDisconnectedCallbackPtr: null,
 };
 
 // adds user callbacks to the callback store, and makes function(s) available to the core in c
 // passing null clears the callback, allowing for partial additions/removals of callbacks
 Module.addCoreCallbacks = (callbacks) => {
   const addCoreCallbacks = cwrap("addCoreCallbacks", null, [
+    "number",
     "number",
     "number",
     "number",
@@ -553,7 +558,8 @@ Module.addCoreCallbacks = (callbacks) => {
     coreCallbackStore.videoFrameStartedCallbackPtr,
     coreCallbackStore.autoSaveStateCapturedCallbackPtr,
     coreCallbackStore.autoSaveStateLoadedCallbackPtr,
-    coreCallbackStore.gamepadStatusChangedCallbackPtr,
+    coreCallbackStore.gamepadConnectedCallbackPtr,
+    coreCallbackStore.gamepadDisconnectedCallbackPtr,
   );
 };
 

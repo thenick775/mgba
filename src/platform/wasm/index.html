@@ -644,7 +644,10 @@
               ? "Press a controller button during gameplay to connect."
               : "Controller input unavailable.";
       };
-      Module.addCoreCallbacks({ gamepadStatusChangedCallback: updateGamepadStatus });
+      Module.addCoreCallbacks({
+        gamepadConnectedCallback: updateGamepadStatus,
+        gamepadDisconnectedCallback: updateGamepadStatus
+      });
       updateGamepadStatus();
       Module.setCoreSettings({ gamepadInputEnabled: true });
 

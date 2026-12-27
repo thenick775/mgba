@@ -39,9 +39,11 @@ struct mEmscriptenRenderer {
 	struct mSDLAudio audio;
 	struct {
 		SDL_GameController* pad;
+		// Input state collected on the browser thread.
 		uint32_t keyboardKeys, directKeys, padKeys;
+		// Combined input snapshot consumed by the emulation thread.
+		uint32_t coreKeys;
 		bool padAvailable, padNeedsNeutral;
-		bool background, paused;
 	} input;
 #ifdef DISABLE_THREADING
 	struct mCoreRewindContext rewind;
@@ -50,7 +52,6 @@ struct mEmscriptenRenderer {
 	double pendingFrames;
 #else
 	struct mCoreThread* thread;
-	uint32_t singlePlayerKeys;
 #endif
 
 	// persistent options for the core at runtime, limited

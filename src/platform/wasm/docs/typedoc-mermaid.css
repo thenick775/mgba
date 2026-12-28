@@ -1,0 +1,46 @@
+.mermaid-block {
+  margin: 1rem 0;
+  overflow-x: auto;
+}
+
+.mermaid-block > .mermaid {
+  display: block;
+  visibility: hidden;
+}
+
+.mermaid-block > pre {
+  margin: 0;
+}
+
+.mermaid-block.rendered > pre {
+  display: none;
+}
+
+.mermaid-block.rendered > .mermaid {
+  display: none;
+}
+
+:root[data-theme="light"] .mermaid-block.rendered > .mermaid.light,
+:root[data-theme="dark"] .mermaid-block.rendered > .mermaid.dark {
+  display: block;
+  visibility: visible;
+}
+
+@media (prefers-color-scheme: light) {
+  :root[data-theme="os"] .mermaid-block.rendered > .mermaid.light {
+    display: block;
+    visibility: visible;
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="os"] .mermaid-block.rendered > .mermaid.dark {
+    display: block;
+    visibility: visible;
+  }
+}
+
+.mermaid-block svg {
+  height: auto;
+  max-width: 100%;
+}

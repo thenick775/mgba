@@ -10,6 +10,7 @@ on:
       - src/platform/wasm/package-lock.json
       - src/platform/wasm/mgba.d.ts
       - src/platform/wasm/README.md
+      - src/platform/wasm/docs/**
       - src/platform/wasm/tsconfig.json
       - src/platform/wasm/typedoc.json
   workflow_dispatch:

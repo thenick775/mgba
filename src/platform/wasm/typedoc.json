@@ -1,11 +1,21 @@
 {
   "entryPoints": ["mgba.d.ts"],
-  "plugin": ["typedoc-github-theme"],
+  "plugin": ["typedoc-github-theme", "./scripts/typedoc-mermaid.mjs"],
   "tsconfig": "tsconfig.json",
   "out": "typedoc-site",
   "readme": "README.md",
+  "projectDocuments": [
+    "docs/getting-started.md",
+    "docs/threaded-vs-single-threaded.md",
+    "docs/using-the-emulator-core.md",
+    "docs/filesystem-and-persistence.md",
+    "docs/local-link-cable-play.md"
+  ],
   "name": "API Docs",
   "hideGenerator": true,
+  "ignoredHighlightLanguages": ["mermaid"],
+  "customCss": "docs/typedoc-mermaid.css",
+  "customJs": "docs/typedoc-mermaid.js",
   "searchInComments": true,
   "githubPages": true
 }

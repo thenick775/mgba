@@ -91,7 +91,7 @@ Cross-Origin-Embedder-Policy: require-corp
 
 All four files must be same-origin with the page because the threaded runtime starts its pthread worker from `mgba.js`.
 
-### Running without threads/cross-origin isolation
+## Running without threads/cross-origin isolation
 
 Use `@thenick775/mgba-wasm/single` when importing to run the core without requiring cross-origin isolation.
 

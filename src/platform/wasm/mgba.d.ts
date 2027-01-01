@@ -2,6 +2,36 @@
 
 declare namespace mGBA {
   /**
+   * A named GBA button or direction
+   */
+  export type GBAInput =
+    | "A"
+    | "B"
+    | "SELECT"
+    | "START"
+    | "RIGHT"
+    | "LEFT"
+    | "UP"
+    | "DOWN"
+    | "R"
+    | "L";
+  /**
+   * Keyboard bindings by GBA input.
+   */
+  export type KeyBindings = Partial<Record<GBAInput, string>>;
+  /**
+   * Gamepad bindings by GBA input.
+   */
+  export type GamepadBindings = Partial<Record<GBAInput, string[]>>;
+  /**
+   * Current gamepad discovery and connection state.
+   */
+  export type GamepadStatus =
+    | { readonly state: "unavailable" }
+    | { readonly state: "waiting" }
+    | { readonly state: "connected"; readonly name: string };
+
+  /**
    * Common filesystem paths for the embedded virtual file system (IDBFS).
    *
    * These are the mount points/directories created by `FSInit` (ex. `/data/*`, `/autosave`, etc),
@@ -59,6 +89,12 @@ declare namespace mGBA {
      * Callback fired when the emulation core has finished loading an auto save state.
      */
     autoSaveStateLoadedCallback?: (() => void) | null;
+
+    /** Called when a controller connects. */
+    gamepadConnectedCallback?: (() => void) | null;
+
+    /** Called when the active controller disconnects. */
+    gamepadDisconnectedCallback?: (() => void) | null;
   };
 
   export type LogLevel =
@@ -98,6 +134,9 @@ declare namespace mGBA {
   };
 
   export type coreSettings = {
+    /** Enable input from one SDL controller. Defaults to false; discovery is independent. */
+    gamepadInputEnabled?: boolean;
+
     /**
      * Number of frames to skip rendering between screen paints.
      *
@@ -311,8 +350,18 @@ declare namespace mGBA {
      *
      * @param bindingName - SDL key name (ex. "Return", "Left", "Keypad X").
      * @param inputName - GBA input/action (ex. "A", "B", "Start", "Up").
+     * @returns True if the module-wide binding was applied, or false for invalid input.
      */
-    bindKey(bindingName: string, inputName: string): void;
+    bindKey(bindingName: string, inputName: string): boolean;
+
+    /**
+     * Binds an SDL GameController button or axis direction to a GBA input action.
+     *
+     * @param bindingName - Canonical SDL button name or signed axis name (ex. "a", "-lefty", "+leftx").
+     * @param inputName - GBA input/action (ex. "A", "B", "Start", "Up").
+     * @returns True if the module-wide binding was applied, or false for invalid input.
+     */
+    bindGamepad(bindingName: string, inputName: string): boolean;
 
     /**
      * Presses a named emulated button.
@@ -327,6 +376,47 @@ declare namespace mGBA {
      * @param name - Button name to release (ex. "A", "B", "Start", "Select", "Up").
      */
     buttonUnpress(name: string): void;
+
+    /**
+     * Gets the default controller bindings as SDL button names and
+     * signed axis names.
+     */
+    getDefaultGamepadBindings(): GamepadBindings;
+
+    /**
+     * Gets the default keyboard bindings as SDL key names.
+     */
+    getDefaultKeyBindings(): KeyBindings;
+
+    /**
+     * Gets a display name for an SDL GameController binding.
+     *
+     * @param bindingName - Canonical SDL button name or signed axis name (ex. "a", "-lefty").
+     * @returns A controller-specific or generic display name (ex. "A", "D↑", "Y -"), or null if the binding name is invalid.
+     */
+    getGamepadBindingName(bindingName: string): string | null;
+
+    /**
+     * Gets the current gamepad connection status.
+     */
+    getGamepadStatus(): GamepadStatus;
+
+    /**
+     * Restores the default controller bindings.
+     */
+    resetGamepadBindings(): void;
+
+    /**
+     * Restores the default keyboard bindings.
+     */
+    resetKeyBindings(): void;
+
+    /**
+     * Enables or disables keyboard input handling.
+     *
+     * @param enabled - If true input is accepted, if false input is ignored.
+     */
+    toggleInput(enabled: boolean): void;
 
     /**
      * Initializes the Emscripten filesystem and any runtime FS mounts needed by the emulator.
@@ -572,13 +662,6 @@ declare namespace mGBA {
      * @param percent - Volume multiplier to apply.
      */
     setVolume(percent: number): void;
-
-    /**
-     * Enables or disables keyboard input handling.
-     *
-     * @param enabled - If true input is accepted, if false input is ignored.
-     */
-    toggleInput(enabled: boolean): void;
 
     /**
      * Uploads a cheats file into the emulator filesystem.

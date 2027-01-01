@@ -7,6 +7,8 @@
 
 #include "platform/opengl/gles2.h"
 
+#include <mgba/core/input.h>
+
 #ifdef DISABLE_THREADING
 #include <mgba/core/rewind.h>
 #else
@@ -37,6 +39,18 @@ struct mEmscriptenRenderer {
 	AutoSaveStateTimer autoSaveStateTimer;
 
 	struct mSDLAudio audio;
+	struct {
+		SDL_GameController* pad;
+		// Current bindings, retained across games.
+		struct mInputMap bindingMap;
+		// Default bindings, used by the getters and reset methods.
+		struct mInputMap defaultBindingMap;
+		// Input state collected on the browser thread.
+		uint32_t keyboardKeys, directKeys, padKeys;
+		// Combined input snapshot consumed by the emulation thread.
+		uint32_t coreKeys;
+		bool padAvailable, padNeedsNeutral;
+	} input;
 #ifdef DISABLE_THREADING
 	struct mCoreRewindContext rewind;
 	bool rewinding;
@@ -60,6 +74,7 @@ struct mEmscriptenRenderer {
 	bool timestepSync;
 	bool threadedVideo;
 	bool rewindEnable;
+	bool gamepadInputEnabled;
 	bool showFpsCounter;
 	bool restoreAutoSaveStateOnLoad;
 	bool autoSaveStateEnable;

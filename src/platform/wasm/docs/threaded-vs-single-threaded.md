@@ -38,4 +38,4 @@ Bundlers must emit those assets where the wrapper can load them. Use the `locate
 
 Use `/single` when the host cannot enable cross-origin isolation, such as a restrictive static host or embedding environment. Its public API is otherwise designed for the same lifecycle: create the module, call `FSInit()`, retain a reference to manipulate the core, and load games from its virtual filesystem.
 
-Do not offer local-link or threaded-video controls when `emulator.version.buildVariant` is `"single-threaded"`.
+Local-link and threaded-video require threads. If `emulator.version.buildVariant` is `"single-threaded"`, these options will have no effect.

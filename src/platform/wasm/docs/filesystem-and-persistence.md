@@ -20,7 +20,7 @@ flowchart LR
 
 ## Initialize Before Access
 
-Call `await FSInit()` once before reading files, writing files, listing content, or loading a game. It creates the runtime directories and loads persisted IDBFS content.
+Call `await FSInit()` once before reading files, writing files, listing content, or loading a game. It creates the runtime directories and loads persisted IDBFS content from disk.
 
 Use `filePaths()` instead of hard-coding filesystem locations:
 
@@ -37,17 +37,35 @@ console.log(paths.autosave);
 
 Use the upload methods for browser `File` objects:
 
-- `uploadRom()` for games
+- `uploadRom()` and `uploadPatch()` for games and soft patching
 - `uploadSaveOrSaveState()` for battery saves and manual save states
-- `uploadAutoSaveState()` for autosave bytes
-- `uploadCheats()` and `uploadPatch()` for game-specific content
-- `uploadScreenshot()` for imported screenshots
+- `uploadAutoSaveState()` for autosave states
+- `uploadCheats()` for libretro formatted cheat files
+- `uploadScreenshot()` to import screenshots
 
-After a ROM upload completes, its virtual path is `${filePaths().gamePath}/${file.name}`. Pass that path to `loadGame()`.
+Files are associated with a ROM by its filename without the extension. For example, `inclement_emerald.gba` uses the following names:
+
+- `inclement_emerald.sav` for the battery save, loaded when the game starts unless `loadGame()` is given a save path override.
+- `inclement_emerald.cheats` and `inclement_emerald.(bps|ups|ips)` for cheats and patches, checked when the game starts.
+- `inclement_emerald_auto.ss` for the autosave state. The core attempts to restore it after loading the game when `restoreAutoSaveStateOnLoad` is enabled, which is the default. `autoSaveStateEnable` separately controls periodic autosave capture.
+- `inclement_emerald.ssN` for manual save state slot `N`, such as `.ss1` or `.ss42`. Use as many numbered slots as storage allows, load them with `loadState(N)`.
+
+Complete uploads of saves, cheats, patches, and autosave states before starting the game if they should be picked up at startup.
+
+Upload the ROM first, then load it from the upload completion callback:
+
+```ts
+emulator.uploadRom(file, () => {
+  const romPath = `${emulator.filePaths().gamePath}/${file.name}`;
+
+  const success = emulator.loadGame(romPath);
+  if (success) console.log("rom started successfully");
+});
+```
 
 ## Persist to Disk
 
-`FSSync()` copies filesystem changes to the persistent IDBFS backing store. Await it whenever the host requires a durability guarantee, such as a save checkpoint, after importing a file, or before taking an action like closing the app.
+`FSSync()` copies filesystem changes to the persistent IDBFS backing store. Await it whenever the host requires a durability guarantee, such as a save checkpoint, after importing a file, periodically, or before taking an action like closing the app. The `/data` mount requires an explicit sync, while `/autosave` persists automatically.
 
 ```ts
 if (emulator.saveState(1)) {

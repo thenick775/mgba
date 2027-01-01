@@ -80,6 +80,8 @@ Then instantiate the emulator as follows:
 </script>
 ```
 
+For the interactive vanilla demo, see the [Bundled Demo](https://github.com/thenick775/mgba/blob/feature/wasm/README.md#bundled-demo) readme section.
+
 ## Cross-origin Isolation
 
 The default exported build uses threads, the page serving it must enable cross-origin isolation:

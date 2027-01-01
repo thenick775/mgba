@@ -76,7 +76,7 @@ To run Without cross-origin isolation, use `./single/mgba.wrapper.js`. The singl
 
 ## Bundled Demo
 
-To test the repo's bundled vanilla sample page directly, run the following and open `http://localhost:8000`:
+To test the repo's [bundled vanilla sample page](src/platform/wasm/index.html), run the following and open `http://localhost:8000`:
 
 ```bash
 cd src/platform/wasm

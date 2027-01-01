@@ -67,4 +67,4 @@ async function loadRom(emulator: mGBAEmulator, file: File) {
 
 See [Using the Emulator Core](./using-the-emulator-core.md) for the full emulator lifecycle.
 
-See the [complete mGBAEmulator method reference](http://localhost:8080/interfaces/mgba.mGBAEmulator.html#methods) for all available methods and types.
+See the [complete mGBAEmulator method reference](../interfaces/mgba.mGBAEmulator.html#methods) for all available methods and types.

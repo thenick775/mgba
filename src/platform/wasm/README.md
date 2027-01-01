@@ -128,11 +128,17 @@ ROM and file management:
 
 Input management:
 
-- `bindKey(bindingName, inputName)`
 - `buttonPress(name)`
 - `buttonUnpress(name)`
 - `toggleInput(enabled)`
 - `getGamepadStatus()`
+- `bindKey(bindingName, inputName)`
+- `bindGamepad(bindingName, inputName)`
+- `getDefaultKeyBindings()`
+- `getDefaultGamepadBindings()`
+- `getGamepadBindingName(bindingName)`
+- `resetKeyBindings()`
+- `resetGamepadBindings()`
 
 Save data and save states:
 

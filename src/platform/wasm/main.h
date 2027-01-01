@@ -7,6 +7,8 @@
 
 #include "platform/opengl/gles2.h"
 
+#include <mgba/core/input.h>
+
 #ifdef DISABLE_THREADING
 #include <mgba/core/rewind.h>
 #else
@@ -39,6 +41,10 @@ struct mEmscriptenRenderer {
 	struct mSDLAudio audio;
 	struct {
 		SDL_GameController* pad;
+		// Current bindings, retained across games.
+		struct mInputMap bindingMap;
+		// Default bindings, used by the getters and reset methods.
+		struct mInputMap defaultBindingMap;
 		// Input state collected on the browser thread.
 		uint32_t keyboardKeys, directKeys, padKeys;
 		// Combined input snapshot consumed by the emulation thread.

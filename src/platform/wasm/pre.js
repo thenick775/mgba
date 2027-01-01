@@ -255,33 +255,168 @@ Module.uploadPatch = (file, callback) => {
 };
 
 const keyBindings = new Map([
-  ["a", 0],
-  ["b", 1],
-  ["select", 2],
-  ["start", 3],
-  ["right", 4],
-  ["left", 5],
-  ["up", 6],
-  ["down", 7],
-  ["r", 8],
-  ["l", 9],
+  ["A", 0],
+  ["B", 1],
+  ["SELECT", 2],
+  ["START", 3],
+  ["RIGHT", 4],
+  ["LEFT", 5],
+  ["UP", 6],
+  ["DOWN", 7],
+  ["R", 8],
+  ["L", 9],
 ]);
 
 Module.buttonPress = (name) => {
   const buttonPress = cwrap("buttonPress", null, ["number"]);
-  buttonPress(keyBindings.get(name.toLowerCase()));
+  buttonPress(keyBindings.get(name.toUpperCase()));
 };
 
 Module.buttonUnpress = (name) => {
   const buttonUnpress = cwrap("buttonUnpress", null, ["number"]);
-  buttonUnpress(keyBindings.get(name.toLowerCase()));
+  buttonUnpress(keyBindings.get(name.toUpperCase()));
 };
 
 // bindingName is the key name you want to associate to an input, ex. 'p' key binding -> 'a' input
 // inputName is the name of the input to bind to, ex 'a', 'b', 'up' etc.
 Module.bindKey = (bindingName, inputName) => {
-  const bindKey = cwrap("bindKey", null, ["string", "number"]);
-  bindKey(bindingName, keyBindings.get(inputName.toLowerCase()));
+  const bindKey = cwrap("bindKey", "boolean", ["string", "number"]);
+  const input = keyBindings.get(inputName.toUpperCase());
+  if (input === undefined) return false;
+
+  return bindKey(bindingName, input);
+};
+
+const parseGamepadBinding = (bindingName) => {
+  const getGamepadInputFromName = cwrap("getGamepadInputFromName", "number", [
+    "number",
+    "string",
+  ]);
+
+  const axis = bindingName.startsWith("-") || bindingName.startsWith("+");
+  const index = getGamepadInputFromName(
+    axis ? 1 : 0,
+    axis ? bindingName.slice(1) : bindingName,
+  );
+
+  if (index < 0) return null;
+
+  return { axis, index, direction: bindingName[0] === "+" ? 1 : 0 };
+};
+
+Module.bindGamepad = (bindingName, inputName) => {
+  const bindInput = cwrap("bindInput", null, ["number", "number", "number"]);
+  const bindGamepadAxis = cwrap("bindGamepadAxis", null, [
+    "number",
+    "number",
+    "number",
+  ]);
+
+  const input = keyBindings.get(inputName.toUpperCase());
+  if (input === undefined) return false;
+
+  const binding = parseGamepadBinding(bindingName);
+  if (!binding) return false;
+
+  const { axis, index, direction } = binding;
+  if (!axis) {
+    bindInput(input, index, 1);
+  } else {
+    bindGamepadAxis(input, index, direction);
+  }
+
+  return true;
+};
+
+Module.getDefaultKeyBindings = () => {
+  const getDefaultInputBinding = cwrap("getDefaultInputBinding", "number", [
+    "number",
+    "number",
+  ]);
+  const getKeyName = cwrap("getKeyName", "string", ["number"]);
+
+  return [...keyBindings]
+    .map(([name, input]) => ({
+      name,
+      key: getDefaultInputBinding(input, 0),
+    }))
+    .filter(({ key }) => key >= 0)
+    .reduce(
+      (bindings, { name, key }) => ({
+        ...bindings,
+        [name]: getKeyName(key),
+      }),
+      {},
+    );
+};
+
+Module.getDefaultGamepadBindings = () => {
+  const getDefaultInputBinding = cwrap("getDefaultInputBinding", "number", [
+    "number",
+    "number",
+  ]);
+  const getDefaultGamepadAxis = cwrap("getDefaultGamepadAxis", "number", [
+    "number",
+    "number",
+  ]);
+  const getGamepadInputName = cwrap("getGamepadInputName", "string", [
+    "number",
+    "number",
+  ]);
+
+  return [...keyBindings]
+    .map(([name, input]) => {
+      const button = getDefaultInputBinding(input, 1);
+      const negativeAxis = getDefaultGamepadAxis(input, 0);
+      const positiveAxis = getDefaultGamepadAxis(input, 1);
+
+      const bindings = [
+        button >= 0 ? getGamepadInputName(0, button) : undefined,
+        negativeAxis >= 0
+          ? `-${getGamepadInputName(1, negativeAxis)}`
+          : undefined,
+        positiveAxis >= 0
+          ? `+${getGamepadInputName(1, positiveAxis)}`
+          : undefined,
+      ].filter((binding) => binding !== undefined);
+
+      return { name, bindings };
+    })
+    .filter(({ bindings }) => bindings.length > 0)
+    .reduce(
+      (defaults, { name, bindings }) => ({
+        ...defaults,
+        [name]: bindings,
+      }),
+      {},
+    );
+};
+
+Module.getGamepadBindingName = (bindingName) => {
+  const getGamepadInputDisplayName = cwrap(
+    "getGamepadInputDisplayName",
+    "number",
+    ["number", "number"],
+  );
+
+  const binding = parseGamepadBinding(bindingName);
+  if (!binding) return null;
+
+  const { axis, index, direction } = binding;
+  const namePtr = getGamepadInputDisplayName(axis ? 1 : 0, index);
+  const name = UTF8ToString(namePtr);
+
+  return axis ? `${name} ${direction ? "+" : "-"}` : name;
+};
+
+Module.resetKeyBindings = () => {
+  const resetInputBindings = cwrap("resetInputBindings", null, ["number"]);
+  resetInputBindings(0);
+};
+
+Module.resetGamepadBindings = () => {
+  const resetInputBindings = cwrap("resetInputBindings", null, ["number"]);
+  resetInputBindings(1);
 };
 
 Module.getGamepadStatus = () => {

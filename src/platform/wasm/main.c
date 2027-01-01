@@ -317,6 +317,144 @@ static void resetGamepadInput(void) {
 	applyInput();
 }
 
+static void copyBindingType(struct mInputMap* target, const struct mInputMap* source, uint32_t type) {
+	mInputUnbindAllKeys(target, type);
+	for (int i = 0; i < GBA_KEY_MAX; ++i) {
+		int key = mInputQueryBinding(source, type, i);
+		if (key >= 0) {
+			mInputBindKey(target, type, key, i);
+		}
+	}
+	if (type != SDL_BINDING_CONTROLLER) {
+		return;
+	}
+	mInputUnbindAllAxes(target, type);
+	mInputUnbindAllHats(target, type);
+	for (int i = 0; i < SDL_CONTROLLER_AXIS_MAX; ++i) {
+		const struct mInputAxis* axis = mInputQueryAxis(source, type, i);
+		if (axis) {
+			mInputBindAxis(target, type, i, axis);
+		}
+	}
+}
+
+static void copyBindings(struct mInputMap* target) {
+	copyBindingType(target, &renderer->input.bindingMap, SDL_BINDING_KEY);
+	copyBindingType(target, &renderer->input.bindingMap, SDL_BINDING_CONTROLLER);
+}
+
+static void syncBindings(bool keyboard) {
+#ifndef DISABLE_THREADING
+	if (linkSession) {
+		for (int i = 0; i < linkSession->playerCount; ++i) {
+			if (linkSession->cores[i]) {
+				copyBindings(&linkSession->cores[i]->inputMap);
+			}
+		}
+	} else
+#endif
+	    if (renderer && renderer->core) {
+		copyBindings(&renderer->core->inputMap);
+	}
+	if (renderer) {
+		if (keyboard) {
+			renderer->input.keyboardKeys = 0;
+			SDL_FlushEvents(SDL_KEYDOWN, SDL_KEYUP);
+			applyInput();
+		} else {
+			resetGamepadInput();
+		}
+	}
+}
+
+EMSCRIPTEN_KEEPALIVE bool bindKey(const char* bindingName, int inputCode) {
+	int key = SDL_GetKeyFromName(bindingName);
+	if (key == SDLK_UNKNOWN || key == SDLK_f || key == SDLK_r || key == SDLK_LSHIFT || key == SDLK_RSHIFT ||
+	    key == SDLK_LCTRL || key == SDLK_RCTRL || key == SDLK_LALT || key == SDLK_RALT || key == SDLK_LGUI ||
+	    key == SDLK_RGUI) {
+		return false;
+	}
+
+	mInputBindKey(&renderer->input.bindingMap, SDL_BINDING_KEY, key, inputCode);
+	syncBindings(true);
+	return true;
+}
+
+EMSCRIPTEN_KEEPALIVE const char* getKeyName(int key) {
+	return SDL_GetKeyName(key);
+}
+
+EMSCRIPTEN_KEEPALIVE int getGamepadInputFromName(int axis, const char* name) {
+	int index =
+	    axis ? (int) SDL_GameControllerGetAxisFromString(name) : (int) SDL_GameControllerGetButtonFromString(name);
+	const char* canonical =
+	    axis ? SDL_GameControllerGetStringForAxis(index) : SDL_GameControllerGetStringForButton(index);
+	return canonical && !strcmp(name, canonical) ? index : -1;
+}
+
+EMSCRIPTEN_KEEPALIVE const char* getGamepadInputName(int axis, int index) {
+	return axis ? SDL_GameControllerGetStringForAxis(index) : SDL_GameControllerGetStringForButton(index);
+}
+
+EMSCRIPTEN_KEEPALIVE const char* getGamepadInputDisplayName(int axis, int index) {
+	if (index < 0 || index >= (axis ? SDL_CONTROLLER_AXIS_MAX : SDL_CONTROLLER_BUTTON_MAX)) {
+		return NULL;
+	}
+	SDL_GameController* pad = renderer ? renderer->input.pad : NULL;
+	if (pad && !SDL_GameControllerGetAttached(pad)) {
+		pad = NULL;
+	}
+	const char* name = axis ? mSDLAxisName(pad, index) : mSDLButtonName(pad, index);
+	if (!name || !*name) {
+		name = axis ? SDL_GameControllerGetStringForAxis(index) : SDL_GameControllerGetStringForButton(index);
+	}
+	return name;
+}
+
+EMSCRIPTEN_KEEPALIVE int getDefaultInputBinding(int input, int controller) {
+	return mInputQueryBinding(&renderer->input.defaultBindingMap, controller ? SDL_BINDING_CONTROLLER : SDL_BINDING_KEY,
+	                          input);
+}
+
+EMSCRIPTEN_KEEPALIVE int getDefaultGamepadAxis(int input, int direction) {
+	for (int i = 0; i < SDL_CONTROLLER_AXIS_MAX; ++i) {
+		const struct mInputAxis* axis = mInputQueryAxis(&renderer->input.defaultBindingMap, SDL_BINDING_CONTROLLER, i);
+		if (axis && (direction ? axis->highDirection : axis->lowDirection) == input) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+EMSCRIPTEN_KEEPALIVE void bindInput(int input, int key, int controller) {
+	mInputBindKey(&renderer->input.bindingMap, controller ? SDL_BINDING_CONTROLLER : SDL_BINDING_KEY, key, input);
+	syncBindings(!controller);
+}
+
+EMSCRIPTEN_KEEPALIVE void bindGamepadAxis(int input, int axis, int direction) {
+	const struct mInputAxis* existing = mInputQueryAxis(&renderer->input.bindingMap, SDL_BINDING_CONTROLLER, axis);
+	struct mInputAxis desc = existing ? *existing : (struct mInputAxis) { -1, -1, 0x4000, -0x4000 };
+	if (desc.lowDirection == input) {
+		desc.lowDirection = -1;
+	}
+	if (desc.highDirection == input) {
+		desc.highDirection = -1;
+	}
+	if (direction) {
+		desc.highDirection = input;
+	} else {
+		desc.lowDirection = input;
+	}
+	mInputBindAxis(&renderer->input.bindingMap, SDL_BINDING_CONTROLLER, axis, &desc);
+	syncBindings(false);
+}
+
+EMSCRIPTEN_KEEPALIVE void resetInputBindings(int controller) {
+	copyBindingType(&renderer->input.bindingMap, &renderer->input.defaultBindingMap,
+	                controller ? SDL_BINDING_CONTROLLER : SDL_BINDING_KEY);
+	syncBindings(!controller);
+}
+
 EMSCRIPTEN_KEEPALIVE const char* getGamepadName(void) {
 	if (!renderer || !renderer->input.pad) {
 		return renderer && renderer->input.padAvailable ? "" : NULL;
@@ -534,6 +672,8 @@ EMSCRIPTEN_KEEPALIVE void quitGame() {
 EMSCRIPTEN_KEEPALIVE void quitMgba() {
 	emscripten_cancel_main_loop();
 	quitGame();
+	mInputMapDeinit(&renderer->input.bindingMap);
+	mInputMapDeinit(&renderer->input.defaultBindingMap);
 	if (renderer->input.padAvailable) {
 		if (renderer->input.pad) {
 			SDL_GameControllerClose(renderer->input.pad);
@@ -648,27 +788,6 @@ EMSCRIPTEN_KEEPALIVE void setEventEnable(bool toggle) {
 	SDL_EventState(SDL_MOUSEMOTION, state);
 	SDL_EventState(SDL_MOUSEBUTTONDOWN, state);
 	SDL_EventState(SDL_MOUSEBUTTONUP, state);
-}
-
-// bindingName is the key name of what you want to bind to an input
-// inputCode is the code of the key input, see keyBindings in pre.js
-// this should work for a good variety of keys, but not all are supported yet
-EMSCRIPTEN_KEEPALIVE void bindKey(char* bindingName, int inputCode) {
-	int bindingSDLKeyCode = SDL_GetKeyFromName(bindingName);
-
-#ifndef DISABLE_THREADING
-	if (linkSession && linkSession->running) {
-		for (int i = 0; i < linkSession->playerCount; ++i) {
-			struct mCore* core = linkSession->cores[i];
-			if (core)
-				mInputBindKey(&core->inputMap, SDL_BINDING_KEY, bindingSDLKeyCode, inputCode);
-		}
-		return;
-	}
-#endif
-
-	if (renderer->core)
-		mInputBindKey(&renderer->core->inputMap, SDL_BINDING_KEY, bindingSDLKeyCode, inputCode);
 }
 
 EMSCRIPTEN_KEEPALIVE bool saveState(int slot) {
@@ -857,7 +976,7 @@ EMSCRIPTEN_KEEPALIVE bool loadGame(const char* name, const char* savePathOverrid
 
 	mCoreAutoloadCheats(renderer->core);
 	mCoreAutoloadPatch(renderer->core);
-	mSDLInitBindingsGBA(&renderer->core->inputMap);
+	copyBindings(&renderer->core->inputMap);
 
 	renderer->core->setAudioBufferSize(renderer->core, renderer->audio.samples);
 
@@ -947,7 +1066,7 @@ static bool setupLinkCore(int index, const char* romPath, const char* savePathOv
 	}
 	mCoreAutoloadCheats(core);
 	mCoreAutoloadPatch(core);
-	mSDLInitBindingsGBA(&core->inputMap);
+	copyBindings(&core->inputMap);
 
 	unsigned w, h;
 	core->currentVideoSize(core, &w, &h);
@@ -1632,6 +1751,11 @@ int main() {
 	renderer = malloc(sizeof(struct mEmscriptenRenderer));
 	memset(renderer, 0, sizeof(struct mEmscriptenRenderer));
 	renderer->input.padNeedsNeutral = true;
+
+	mInputMapInit(&renderer->input.bindingMap, &GBAInputInfo);
+	mSDLInitBindingsGBA(&renderer->input.bindingMap);
+	mInputMapInit(&renderer->input.defaultBindingMap, &GBAInputInfo);
+	mSDLInitBindingsGBA(&renderer->input.defaultBindingMap);
 
 	renderer->audio.sampleRate = 48000;
 	renderer->audio.samples = 1024;
